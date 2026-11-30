@@ -17,6 +17,7 @@ import {
   getTracksForBook,
   putBookmark,
   requestPersistentStorage,
+  resetTracksProgress,
   setSetting,
   updateBook,
   updateTrack,
@@ -385,9 +386,11 @@ async function handleManageTrack(action, idx) {
 
     if (deletedActive) {
       const nextIdx = Math.min(idx, tracks.length - 1);
-      await player.loadTrack(nextIdx, 0, wasPlaying);
-    } else if (idx < player.currentTrackIndex) {
-      player.currentTrackIndex -= 1;
+      await player.loadTrack(nextIdx, null, wasPlaying);
+    } else {
+      if (idx < player.currentTrackIndex) {
+        player.currentTrackIndex -= 1;
+      }
       await player.persistProgress(true);
     }
 
@@ -569,9 +572,10 @@ async function handleResetBookProgress(book) {
     bookTime: 0,
     completed: false,
   };
+  await resetTracksProgress(book.id);
   const updated = await updateBook(book.id, resetPatch);
   if (player.book?.id === book.id && updated) {
-    const tracks = player.tracks;
+    const tracks = player.tracks.map((t) => ({ ...t, currentTime: 0, completed: false }));
     await player.openBook(updated, tracks, { autoplay: false, trackIndex: 0, startTime: 0 });
     playerView.renderPlayerAll();
   }

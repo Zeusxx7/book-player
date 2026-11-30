@@ -10,9 +10,7 @@ export function computeBookProgressPct(book) {
     return Math.min(100, Math.round((book.bookTime / total) * 100));
   }
 
-  const approxCurrent = book.currentTime || 0;
-  const approxElapsed = approxCurrent + (book.currentTrackIndex || 0) * (total / Math.max(1, book.trackCount || 1));
-  return Math.min(100, Math.round((approxElapsed / total) * 100));
+  return Math.min(100, Math.round(((book.currentTime || 0) / total) * 100));
 }
 
 export function getBookStatus(book) {
@@ -20,7 +18,7 @@ export function getBookStatus(book) {
   if (Boolean(book.completed) || ((book.totalDuration || 0) > 0 && computeBookProgressPct(book) >= 99)) {
     return 'completed';
   }
-  if ((book.bookTime || 0) > 5 || (book.currentTrackIndex || 0) > 0 || (book.currentTime || 0) > 5) {
+  if ((book.bookTime || 0) > 5 || (book.currentTime || 0) > 5) {
     return 'in-progress';
   }
   return 'unstarted';

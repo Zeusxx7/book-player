@@ -4,6 +4,7 @@ import {
   formatDurationHuman,
   formatSpeed,
   formatTime,
+  getTrackProgress,
   MAX_SPEED,
   MIN_SPEED,
 } from '../formats.js';
@@ -15,6 +16,19 @@ import {
 import { bookCoverMarkup, EQ_BARS_MARKUP, escapeHtml, ICONS } from '../ui-utils.js';
 
 const PRESET_SPEEDS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+function formatTrackProgressBadge(progress) {
+  if (progress.completed) {
+    return { text: 'Done', isDone: true, show: true };
+  }
+  if (progress.listened >= 1) {
+    const text = progress.duration > 0
+      ? `${progress.percent}% · ${formatTime(progress.listened)}`
+      : formatTime(progress.listened);
+    return { text, isDone: false, show: true };
+  }
+  return { text: '', isDone: false, show: false };
+}
 
 function setRangeProgress(inputEl, value, min, max) {
   if (!inputEl) return;
@@ -117,7 +131,7 @@ export function createPlayerView({
     const row = e.target.closest('[data-track-idx]');
     if (!row) return;
     const trackIdx = Number(row.dataset.trackIdx);
-    player.loadTrack(trackIdx, 0, true);
+    player.loadTrack(trackIdx, null, true);
   });
 
   const wireListArrowNav = (listEl, selector) => {
@@ -260,8 +274,13 @@ export function createPlayerView({
 
     for (const row of els.chaptersList.querySelectorAll('.chapter-row')) {
       const idx = Number(row.dataset.trackIdx);
+      const track = s.tracks[idx];
       const isActive = idx === s.currentTrackIndex;
-      const isCompleted = idx < s.currentTrackIndex;
+      const progress = getTrackProgress(
+        track,
+        isActive ? { currentTime: s.currentTime, duration: s.duration } : null
+      );
+      const isCompleted = progress.completed;
       row.classList.toggle('active', isActive);
       row.classList.toggle('completed', isCompleted);
       const numEl = row.querySelector('.chapter-num');
@@ -271,6 +290,17 @@ export function createPlayerView({
           : isCompleted
             ? ICONS.check
             : String(idx + 1);
+      }
+      const badgeEl = row.querySelector('[data-role="track-progress"]');
+      if (badgeEl) {
+        const badge = formatTrackProgressBadge(progress);
+        badgeEl.textContent = badge.text;
+        badgeEl.classList.toggle('is-done', badge.isDone);
+        badgeEl.classList.toggle('hidden', !badge.show);
+      }
+      const fillEl = row.querySelector('[data-role="track-bar-fill"]');
+      if (fillEl) {
+        fillEl.style.width = `${progress.percent}%`;
       }
     }
   }
@@ -346,7 +376,25 @@ export function createPlayerView({
     const bp = s.bookProgress;
     const pct = Math.round(bp.percent || 0);
     els.bookProgressFill.style.width = `${bp.percent || 0}%`;
-    els.bookProgressText.textContent = `${pct}% complete`;
+    els.bookProgressText.textContent = bp.totalTracks > 1 && bp.completedCount > 0
+      ? `${pct}% complete · ${bp.completedCount}/${bp.totalTracks} done`
+      : `${pct}% complete`;
+
+    const activeRow = els.chaptersList.querySelector(`.chapter-row[data-track-idx="${s.currentTrackIndex}"]`);
+    if (activeRow) {
+      const trackProgress = getTrackProgress(s.currentTrack, { currentTime: cur, duration: dur });
+      const badgeEl = activeRow.querySelector('[data-role="track-progress"]');
+      if (badgeEl) {
+        const badge = formatTrackProgressBadge(trackProgress);
+        badgeEl.textContent = badge.text;
+        badgeEl.classList.toggle('is-done', badge.isDone);
+        badgeEl.classList.toggle('hidden', !badge.show);
+      }
+      const fillEl = activeRow.querySelector('[data-role="track-bar-fill"]');
+      if (fillEl) {
+        fillEl.style.width = `${trackProgress.percent}%`;
+      }
+    }
 
     const bookRemAdj = calcSpeedAdjustedTime(bp.remainingBookTime, rate);
     if (Math.abs(rate - 1.0) > 0.004 && bp.remainingBookTime > 0) {
@@ -512,7 +560,12 @@ export function createPlayerView({
       }
 
       const isActive = idx === player.currentTrackIndex;
-      const isCompleted = idx < player.currentTrackIndex;
+      const progress = getTrackProgress(
+        track,
+        isActive ? { currentTime: player.currentTime, duration: player.duration } : null
+      );
+      const isCompleted = progress.completed;
+      const badge = formatTrackProgressBadge(progress);
       const bmCount = bmPerTrack.get(track.id) || 0;
       const row = document.createElement('button');
       row.type = 'button';
@@ -524,11 +577,13 @@ export function createPlayerView({
           <div class="chapter-title" title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</div>
           <div class="chapter-sub">
             <span class="format-tag">${escapeHtml(track.format || 'AUDIO')}</span>
+            <span class="chapter-progress-tag mono${badge.isDone ? ' is-done' : ''}${badge.show ? '' : ' hidden'}" data-role="track-progress">${badge.text}</span>
             ${chapters.length > 0 ? `<span>${chapters.length} chapters</span>` : ''}
             ${bmCount > 0 ? `<span>★ ${bmCount}</span>` : ''}
           </div>
         </div>
         <span class="chapter-duration">${track.duration ? formatTime(track.duration) : '--:--'}</span>
+        <span class="chapter-mini-bar" aria-hidden="true"><span class="chapter-mini-bar-fill" data-role="track-bar-fill" style="width: ${progress.percent}%"></span></span>
       `;
 
       if (state.managingChapters) {

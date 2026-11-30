@@ -1,4 +1,11 @@
-import { clampSpeed, computeAutoRewindSeconds, DEFAULT_SPEED, normalizeAudioMime, stepSpeed } from './formats.js';
+import {
+  clampSpeed,
+  computeAutoRewindSeconds,
+  computeTracksBookProgress,
+  DEFAULT_SPEED,
+  normalizeAudioMime,
+  stepSpeed,
+} from './formats.js';
 import { getAudioBlob, setSetting, updateBook, updateTrack } from './db.js';
 
 // Volume fades to silence over this window before the sleep timer pauses playback
@@ -37,6 +44,7 @@ export class LectioPlayer extends EventTarget {
     this._pausedAt = null;
     this._lastPersistAt = 0;
     this._loadToken = 0;
+    this._loadedTrackId = null;
     this._lastEmbeddedChapterIndex = -1;
     this._chapterCache = new WeakMap();
     this._audioCtx = null;
@@ -188,6 +196,11 @@ export class LectioPlayer extends EventTarget {
         this.duration = this.audio.duration;
       }
 
+      const activeTrack = this.getCurrentTrack();
+      if (activeTrack) {
+        activeTrack.currentTime = this.currentTime;
+      }
+
       // Check A-B loop boundary
       if (this.loopA !== null && this.loopB !== null && this.currentTime >= this.loopB) {
         this.audio.currentTime = this.loopA;
@@ -240,6 +253,20 @@ export class LectioPlayer extends EventTarget {
       this.isPlaying = false;
       this._pausedAt = null;
 
+      const finishedTrack = this.getCurrentTrack();
+      if (finishedTrack) {
+        const finalDur = this.duration || finishedTrack.duration || 0;
+        this.currentTime = finalDur;
+        finishedTrack.currentTime = finalDur;
+        finishedTrack.completed = true;
+        updateTrack(finishedTrack.id, { currentTime: finalDur, completed: true }).catch(() => {});
+      }
+
+      const progress = this.getBookProgress();
+      if (this.book) {
+        this.book.completed = progress.allCompleted;
+      }
+
       if (this.sleepMode === 'end-of-chapter') {
         this.clearSleepTimer(false);
         await this.persistProgress(true);
@@ -251,11 +278,6 @@ export class LectioPlayer extends EventTarget {
       if (this.currentTrackIndex + 1 < this.tracks.length) {
         await this.loadTrack(this.currentTrackIndex + 1, 0, true);
       } else {
-        this.currentTime = this.duration;
-        if (this.book) {
-          this.book.completed = true;
-          updateBook(this.book.id, { completed: true }).catch(() => {});
-        }
         await this.persistProgress(true);
         this._emitStateChange('playstate');
       }
@@ -371,27 +393,12 @@ export class LectioPlayer extends EventTarget {
   }
 
   getBookProgress() {
-    let elapsedBefore = 0;
-    let totalDuration = 0;
-
-    for (let i = 0; i < this.tracks.length; i++) {
-      const dur = this.tracks[i].duration || (i === this.currentTrackIndex ? this.duration : 0);
-      if (i < this.currentTrackIndex) {
-        elapsedBefore += dur;
-      }
-      totalDuration += dur;
-    }
-
-    const currentBookTime = elapsedBefore + (this.currentTime || 0);
-    const remainingBookTime = Math.max(0, totalDuration - currentBookTime);
-    const percent = totalDuration > 0 ? Math.min(100, (currentBookTime / totalDuration) * 100) : 0;
-
-    return {
-      currentBookTime,
-      totalDuration,
-      remainingBookTime,
-      percent,
-    };
+    return computeTracksBookProgress(
+      this.tracks,
+      this.currentTrackIndex,
+      this.currentTime,
+      this.duration
+    );
   }
 
   getState() {
@@ -443,6 +450,7 @@ export class LectioPlayer extends EventTarget {
     this.loopB = null;
     this.book = book;
     this.tracks = tracks || [];
+    this._loadedTrackId = null;
     this._lastEmbeddedChapterIndex = -1;
 
     if (typeof preservesPitch === 'boolean') {
@@ -470,8 +478,34 @@ export class LectioPlayer extends EventTarget {
   async loadTrack(index, startTime = 0, autoplay = false) {
     if (index < 0 || index >= this.tracks.length) return;
 
+    const prevTrack = this.getCurrentTrack();
+    if (this._loadedTrackId && prevTrack && prevTrack.id === this._loadedTrackId && index !== this.currentTrackIndex) {
+      prevTrack.currentTime = this.currentTime;
+      updateTrack(prevTrack.id, {
+        currentTime: this.currentTime,
+        completed: Boolean(prevTrack.completed),
+      }).catch(() => {});
+    }
+
     const token = ++this._loadToken;
     const track = this.tracks[index];
+
+    let resolvedStartTime = startTime;
+    if (resolvedStartTime === null || resolvedStartTime === undefined) {
+      const dur = track.duration || 0;
+      const saved = track.currentTime || 0;
+      if (track.completed || (dur > 0 && saved >= dur - 2)) {
+        resolvedStartTime = 0;
+        track.completed = false;
+      } else {
+        resolvedStartTime = saved;
+      }
+    } else {
+      const dur = track.duration || 0;
+      if (track.completed && (dur === 0 || resolvedStartTime < dur - 2)) {
+        track.completed = false;
+      }
+    }
 
     this.audio.pause();
     this.isPlaying = false;
@@ -479,9 +513,11 @@ export class LectioPlayer extends EventTarget {
     this.loopA = null;
     this.loopB = null;
     this.currentTrackIndex = index;
-    this.currentTime = startTime || 0;
+    this.currentTime = resolvedStartTime || 0;
     this.duration = track.duration || 0;
-    this._pendingSeekTime = startTime || 0;
+    track.currentTime = this.currentTime;
+    this._loadedTrackId = track.id;
+    this._pendingSeekTime = this.currentTime;
     this._lastEmbeddedChapterIndex = -1;
 
     const rawBlob = await getAudioBlob(track.id);
@@ -573,6 +609,13 @@ export class LectioPlayer extends EventTarget {
     this.audio.currentTime = target;
     this.currentTime = target;
 
+    const activeTrack = this.getCurrentTrack();
+    if (activeTrack) {
+      activeTrack.currentTime = target;
+      if (activeTrack.completed && maxDur > 0 && target < maxDur - 2) {
+        activeTrack.completed = false;
+      }
+    }
     if (this.book?.completed && maxDur > 0 && target < maxDur - 2) {
       this.book.completed = false;
     }
@@ -629,11 +672,21 @@ export class LectioPlayer extends EventTarget {
 
     // Cross forward into the next track(s)
     if (maxDur > 0 && rawTarget > maxDur && this.currentTrackIndex + 1 < this.tracks.length) {
+      const finished = this.tracks[this.currentTrackIndex];
+      if (finished) {
+        finished.currentTime = maxDur;
+        finished.completed = true;
+        updateTrack(finished.id, { currentTime: maxDur, completed: true }).catch(() => {});
+      }
+
       let overflow = rawTarget - maxDur;
       let idx = this.currentTrackIndex + 1;
       while (idx + 1 < this.tracks.length) {
         const nextDur = this.tracks[idx]?.duration || 0;
         if (nextDur > 0 && overflow >= nextDur) {
+          this.tracks[idx].currentTime = nextDur;
+          this.tracks[idx].completed = true;
+          updateTrack(this.tracks[idx].id, { currentTime: nextDur, completed: true }).catch(() => {});
           overflow -= nextDur;
           idx++;
         } else {
@@ -973,10 +1026,20 @@ export class LectioPlayer extends EventTarget {
     if (!force && now - this._lastPersistAt < 2500) return;
 
     this._lastPersistAt = now;
-    const { currentBookTime } = this.getBookProgress();
+    const activeTrack = this.getCurrentTrack();
+    if (activeTrack && this._loadedTrackId === activeTrack.id) {
+      activeTrack.currentTime = this.currentTime;
+      updateTrack(activeTrack.id, {
+        currentTime: this.currentTime,
+        completed: Boolean(activeTrack.completed),
+      }).catch(() => {});
+    }
+
+    const { currentBookTime, allCompleted } = this.getBookProgress();
     this.book.currentTrackIndex = this.currentTrackIndex;
     this.book.currentTime = this.currentTime;
     this.book.bookTime = currentBookTime;
+    this.book.completed = allCompleted;
     this.book.playbackRate = this.playbackRate;
     this.book.lastPlayedAt = now;
 
@@ -1010,6 +1073,7 @@ export class LectioPlayer extends EventTarget {
     this.currentTrackIndex = 0;
     this.currentTime = 0;
     this.duration = 0;
+    this._loadedTrackId = null;
     this._lastEmbeddedChapterIndex = -1;
     this._emitStateChange('unload');
   }

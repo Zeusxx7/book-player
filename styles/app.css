@@ -61,6 +61,8 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   background:
     radial-gradient(ellipse 80% 45% at 50% -10%, var(--accent-soft), transparent 65%),
     var(--bg);
@@ -166,6 +168,15 @@ button:focus-visible,
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.view {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* Top Bar */
@@ -383,7 +394,8 @@ button:focus-visible,
 .main-content {
   flex: 1;
   width: 100%;
-  max-width: 1320px;
+  min-width: 0;
+  max-width: min(1320px, 100%);
   margin: 0 auto;
   padding: 24px calc(24px + env(safe-area-inset-right, 0px)) calc(104px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px));
 }
@@ -714,6 +726,8 @@ select optgroup {
   font-family: var(--font-serif);
   font-size: 1.08rem;
   line-height: 1.3;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -831,9 +845,12 @@ select optgroup {
 /* Player View */
 .player-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(330px, 0.85fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: 22px;
   align-items: start;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .player-column,
@@ -853,10 +870,19 @@ select optgroup {
   max-width: 100%;
 }
 
+.player-card {
+  overflow-x: clip;
+}
+
 .player-book-header {
-  display: flex;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: start;
   gap: 18px;
   margin-bottom: 22px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .player-cover-wrap {
@@ -924,6 +950,7 @@ select optgroup {
   font-family: var(--font-serif);
   font-size: 1.38rem;
   line-height: 1.25;
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
@@ -934,6 +961,7 @@ select optgroup {
   letter-spacing: 0.08em;
   color: var(--accent);
   font-weight: 700;
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
@@ -941,6 +969,8 @@ select optgroup {
   margin: 0 0 14px;
   color: var(--text-muted);
   font-size: 0.94rem;
+  display: block;
+  min-width: 0;
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
@@ -970,6 +1000,9 @@ select optgroup {
   padding: 4px 8px;
   font-size: 0.74rem;
   font-family: var(--font-mono);
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
   box-shadow: var(--shadow-sm);
@@ -1735,11 +1768,13 @@ select optgroup {
 .chapters-list,
 .bookmarks-list {
   overflow-y: auto;
-  overflow-x: hidden;
-  display: flex;
-  flex-direction: column;
+  overflow-x: clip;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 6px;
   padding-right: 4px;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   scrollbar-width: thin;
@@ -1764,14 +1799,17 @@ select optgroup {
   letter-spacing: 0.08em;
   color: var(--accent);
   padding: 8px 6px 2px;
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
 .chapter-row {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 12px 12px;
   border-radius: 10px;
   background: var(--bg-surface);
   border: 1px solid transparent;
@@ -1781,6 +1819,45 @@ select optgroup {
   max-width: 100%;
   overflow: hidden;
   transition: background 0.12s, border-color 0.12s;
+}
+
+.chapter-mini-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+  pointer-events: none;
+}
+
+.chapter-mini-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s;
+}
+
+.chapter-row.completed .chapter-mini-bar-fill {
+  background: #34d399;
+}
+
+[data-theme="light"] .chapter-row.completed .chapter-mini-bar-fill {
+  background: #059669;
+}
+
+.chapter-progress-tag {
+  font-size: 0.71rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.chapter-progress-tag.is-done {
+  color: #34d399;
+}
+
+[data-theme="light"] .chapter-progress-tag.is-done {
+  color: #059669;
 }
 
 .chapter-row:hover {
@@ -1926,8 +2003,9 @@ select optgroup {
 }
 
 .chapter-info {
-  flex: 1;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .chapter-title {
@@ -1942,6 +2020,7 @@ select optgroup {
 
 .chapter-sub {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 3px;
@@ -1966,20 +2045,20 @@ select optgroup {
 }
 
 .subchapter-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   margin: 2px 0 6px 20px;
   padding-left: 10px;
   border-left: 2px solid var(--border);
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% - 20px);
 }
 
 .subchapter-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
   border-radius: 7px;
@@ -2007,8 +2086,9 @@ select optgroup {
 }
 
 .subchapter-title {
-  flex: 1;
+  display: block;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2068,12 +2148,14 @@ select optgroup {
 .bookmark-title {
   font-size: 0.92rem;
   font-weight: 600;
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
 .bookmark-chapter-sub {
   font-size: 0.76rem;
   color: var(--text-muted);
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
@@ -2083,6 +2165,7 @@ select optgroup {
   color: var(--text-muted);
   line-height: 1.45;
   white-space: pre-wrap;
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
@@ -2536,7 +2619,8 @@ kbd {
 
   .chapters-list,
   .bookmarks-list {
-    overflow-y: visible;
+    overflow: visible;
+    overflow-x: clip;
     padding-right: 0;
   }
 }
@@ -2603,8 +2687,8 @@ kbd {
 
   /* Keep cover beside title/progress on mobile to save vertical space */
   .player-book-header {
-    flex-direction: row;
-    align-items: flex-start;
+    grid-template-columns: 68px minmax(0, 1fr);
+    align-items: start;
     gap: 14px;
     margin-bottom: 16px;
   }
@@ -2625,6 +2709,7 @@ kbd {
   .player-track-title {
     white-space: normal;
     overflow: hidden;
+    word-break: break-word;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -2796,6 +2881,7 @@ kbd {
 
   .chapter-title {
     white-space: normal;
+    word-break: break-word;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -2804,6 +2890,7 @@ kbd {
 
   .subchapter-list {
     margin-left: 12px;
+    max-width: calc(100% - 12px);
   }
 
   .subchapter-row {
@@ -2812,6 +2899,7 @@ kbd {
 
   .subchapter-title {
     white-space: normal;
+    word-break: break-word;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -2912,6 +3000,11 @@ kbd {
 
   #installAppBtn {
     padding-inline: 10px;
+  }
+
+  .player-book-header {
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: 12px;
   }
 
   .player-cover-wrap {

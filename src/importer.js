@@ -364,6 +364,8 @@ export async function importFiles({
         mimeType,
         size: file.size,
         duration,
+        currentTime: 0,
+        completed: false,
         chapters: meta.chapters || null,
       },
       blobEntry: {

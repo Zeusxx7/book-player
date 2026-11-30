@@ -218,6 +218,21 @@ export async function updateTracksOrder(tracks) {
   await txDone(tx);
 }
 
+export async function resetTracksProgress(bookId) {
+  const tracks = await getTracksForBook(bookId);
+  if (tracks.length === 0) return [];
+  const db = await openDB();
+  const tx = db.transaction('tracks', 'readwrite');
+  const store = tx.objectStore('tracks');
+  const reset = tracks.map((t) => {
+    const next = { ...t, currentTime: 0, completed: false };
+    store.put(next);
+    return next;
+  });
+  await txDone(tx);
+  return reset;
+}
+
 export async function deleteTrack(id) {
   const db = await openDB();
   const tx = db.transaction(['tracks', 'audioBlobs'], 'readwrite');

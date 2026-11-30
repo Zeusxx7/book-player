@@ -6,10 +6,12 @@ import {
   clampSpeed,
   cleanTrackTitle,
   computeAutoRewindSeconds,
+  computeTracksBookProgress,
   extractFolderAndSection,
   formatDurationHuman,
   formatSpeed,
   formatTime,
+  getTrackProgress,
   isCoverImageFile,
   isSupportedAudioFile,
   normalizeAudioMime,
@@ -422,4 +424,48 @@ test('buildLibraryBackup and parseLibraryBackup round-trip and validate schema',
 
   assert.throws(() => parseLibraryBackup('not json'), /not valid JSON/);
   assert.throws(() => parseLibraryBackup(JSON.stringify({ schemaVersion: 99 })), /Unsupported/);
+});
+
+test('getTrackProgress and computeTracksBookProgress track each audio file independently', () => {
+  const tracks = [
+    { id: 't1', duration: 100, currentTime: 0, completed: false },
+    { id: 't2', duration: 200, currentTime: 50, completed: false },
+    { id: 't3', duration: 100, currentTime: 30, completed: false },
+  ];
+
+  // Jumping to Track 3 at 30s does NOT mark Track 1 or Track 2 completed
+  assert.deepEqual(getTrackProgress(tracks[0]), {
+    listened: 0,
+    duration: 100,
+    percent: 0,
+    completed: false,
+  });
+  assert.deepEqual(getTrackProgress(tracks[1]), {
+    listened: 50,
+    duration: 200,
+    percent: 25,
+    completed: false,
+  });
+
+  const bookProg = computeTracksBookProgress(tracks, 2, 30, 100);
+  assert.equal(bookProg.currentBookTime, 80); // 0 + 50 + 30
+  assert.equal(bookProg.totalDuration, 400);
+  assert.equal(bookProg.remainingBookTime, 320);
+  assert.equal(bookProg.completedCount, 0);
+  assert.equal(bookProg.allCompleted, false);
+
+  // Completing Track 3 alone keeps allCompleted false
+  tracks[2].completed = true;
+  const partialDone = computeTracksBookProgress(tracks, 2, 100, 100);
+  assert.equal(partialDone.currentBookTime, 150); // 0 + 50 + 100
+  assert.equal(partialDone.completedCount, 1);
+  assert.equal(partialDone.allCompleted, false);
+
+  // Completing all tracks sets allCompleted true
+  tracks[0].completed = true;
+  tracks[1].completed = true;
+  const allDone = computeTracksBookProgress(tracks, 2, 100, 100);
+  assert.equal(allDone.currentBookTime, 400);
+  assert.equal(allDone.completedCount, 3);
+  assert.equal(allDone.allCompleted, true);
 });

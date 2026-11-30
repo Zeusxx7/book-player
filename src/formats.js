@@ -264,3 +264,68 @@ export function computeAutoRewindSeconds(pauseElapsedMs) {
   }
   return 1;
 }
+
+/**
+ * Compute independent listening progress for a single audio track.
+ */
+export function getTrackProgress(track, activeOverride = null) {
+  const duration = Math.max(0, Number(activeOverride?.duration ?? track?.duration) || 0);
+  const rawTime = Math.max(0, Number(activeOverride?.currentTime ?? track?.currentTime) || 0);
+  const completed = Boolean(track?.completed);
+
+  if (completed) {
+    return {
+      listened: duration,
+      duration,
+      percent: 100,
+      completed: true,
+    };
+  }
+
+  const listened = duration > 0 ? Math.min(duration, rawTime) : rawTime;
+  const percent = duration > 0 ? Math.min(100, Math.round((listened / duration) * 100)) : 0;
+  return {
+    listened,
+    duration,
+    percent,
+    completed: false,
+  };
+}
+
+/**
+ * Aggregate overall textbook progress independently across all tracks,
+ * without assuming preceding tracks are completed when jumping ahead.
+ */
+export function computeTracksBookProgress(tracks = [], activeIndex = -1, activeCurrentTime = 0, activeDuration = 0) {
+  let currentBookTime = 0;
+  let totalDuration = 0;
+  let completedCount = 0;
+  const totalTracks = Array.isArray(tracks) ? tracks.length : 0;
+
+  for (let i = 0; i < totalTracks; i++) {
+    const track = tracks[i];
+    const override = i === activeIndex
+      ? { currentTime: activeCurrentTime, duration: activeDuration || track?.duration || 0 }
+      : null;
+    const tp = getTrackProgress(track, override);
+    currentBookTime += tp.listened;
+    totalDuration += tp.duration;
+    if (tp.completed) {
+      completedCount++;
+    }
+  }
+
+  const remainingBookTime = Math.max(0, totalDuration - currentBookTime);
+  const percent = totalDuration > 0 ? Math.min(100, (currentBookTime / totalDuration) * 100) : 0;
+  const allCompleted = totalTracks > 0 && completedCount === totalTracks;
+
+  return {
+    currentBookTime,
+    totalDuration,
+    remainingBookTime,
+    percent,
+    completedCount,
+    totalTracks,
+    allCompleted,
+  };
+}

@@ -450,3 +450,84 @@ test('LectioPlayer supports A-B looping, configurable skip intervals, voice boos
 
   await player.unloadBook({ persist: false });
 });
+
+test('LectioPlayer tracks and resumes each audio file independently without completing preceding tracks', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const book = {
+    id: 'book-indep',
+    title: 'Independent Chapters Textbook',
+    trackCount: 3,
+    totalDuration: 300,
+    currentTrackIndex: 0,
+    currentTime: 0,
+    bookTime: 0,
+    playbackRate: 1.0,
+    completed: false,
+    createdAt: 1,
+    lastPlayedAt: 1,
+  };
+  const tracks = [
+    { id: 'ti-1', bookId: 'book-indep', order: 0, title: 'Ch 1', fileName: '01.mp3', duration: 100, currentTime: 0, completed: false },
+    { id: 'ti-2', bookId: 'book-indep', order: 1, title: 'Ch 2', fileName: '02.mp3', duration: 100, currentTime: 0, completed: false },
+    { id: 'ti-3', bookId: 'book-indep', order: 2, title: 'Ch 3', fileName: '03.mp3', duration: 100, currentTime: 0, completed: false },
+  ];
+  await db.putBook(book);
+  await db.putTracksWithBlobs(tracks, [
+    { trackId: 'ti-1', bookId: 'book-indep', blob: new Blob(['1']) },
+    { trackId: 'ti-2', bookId: 'book-indep', blob: new Blob(['2']) },
+    { trackId: 'ti-3', bookId: 'book-indep', blob: new Blob(['3']) },
+  ]);
+
+  const player = new LectioPlayer();
+  player.audio.duration = 100;
+  await player.openBook(book, tracks, { autoplay: false });
+  await tick(15);
+
+  // Listen 25s of Ch 1, then click Ch 3 directly (resume mode: startTime = null)
+  player.seekTo(25, { persist: true });
+  await tick(10);
+  await player.loadTrack(2, null, false);
+  await tick(15);
+
+  // Ch 1 and Ch 2 remain incomplete; Ch 1 keeps 25s saved
+  assert.equal(tracks[0].completed, false);
+  assert.equal(tracks[0].currentTime, 25);
+  assert.equal(tracks[1].completed, false);
+  assert.equal(tracks[1].currentTime, 0);
+
+  // Listen 40s of Ch 3 -> total bookTime is 25 + 0 + 40 = 65
+  player.seekTo(40, { persist: true });
+  await tick(15);
+  assert.equal(player.getBookProgress().currentBookTime, 65);
+  assert.equal((await db.getBook('book-indep')).bookTime, 65);
+
+  // Switching back to Ch 1 with startTime=null resumes at Ch 1's own 25s, and saves Ch 3's 40s
+  await player.loadTrack(0, null, false);
+  await tick(15);
+  assert.equal(player.currentTime, 25);
+  const persistedTracks = await db.getTracksForBook('book-indep');
+  assert.equal(persistedTracks[0].currentTime, 25);
+  assert.equal(persistedTracks[1].currentTime, 0);
+  assert.equal(persistedTracks[2].currentTime, 40);
+
+  // Completing Ch 3 marks only Ch 3 completed; book stays incomplete until Ch 1 & Ch 2 finish
+  await player.loadTrack(2, null, false);
+  await tick(15);
+  assert.equal(player.currentTime, 40);
+  player.audio._emitEnded();
+  await tick(20);
+
+  const afterEndTracks = await db.getTracksForBook('book-indep');
+  assert.equal(afterEndTracks[0].completed, false);
+  assert.equal(afterEndTracks[1].completed, false);
+  assert.equal(afterEndTracks[2].completed, true);
+  assert.equal((await db.getBook('book-indep')).completed, false);
+
+  // resetTracksProgress clears all track progress
+  const reset = await db.resetTracksProgress('book-indep');
+  assert.equal(reset.every((t) => t.currentTime === 0 && t.completed === false), true);
+
+  await player.unloadBook({ persist: false });
+});
