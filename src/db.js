@@ -233,12 +233,32 @@ export async function resetTracksProgress(bookId) {
   return reset;
 }
 
+/**
+ * Delete a track, its audio, and the bookmarks that point at it (which would
+ * otherwise be orphaned and jump to the wrong chapter). Returns the deleted
+ * bookmark ids.
+ */
 export async function deleteTrack(id) {
   const db = await openDB();
-  const tx = db.transaction(['tracks', 'audioBlobs'], 'readwrite');
-  tx.objectStore('tracks').delete(id);
+  const tx = db.transaction(['tracks', 'audioBlobs', 'bookmarks'], 'readwrite');
+  const trackStore = tx.objectStore('tracks');
+  const track = await reqToPromise(trackStore.get(id));
+  trackStore.delete(id);
   tx.objectStore('audioBlobs').delete(id);
+
+  const deletedBookmarkIds = [];
+  if (track?.bookId) {
+    const bmStore = tx.objectStore('bookmarks');
+    const bookmarks = await reqToPromise(bmStore.index('by_bookId').getAll(track.bookId));
+    for (const bm of bookmarks) {
+      if (bm.trackId === id) {
+        bmStore.delete(bm.id);
+        deletedBookmarkIds.push(bm.id);
+      }
+    }
+  }
   await txDone(tx);
+  return deletedBookmarkIds;
 }
 
 export async function getAudioBlob(trackId) {

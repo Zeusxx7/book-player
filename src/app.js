@@ -1,8 +1,10 @@
 import {
   AUDIO_ACCEPT_STRING,
   clampSpeed,
+  computeTracksBookProgress,
   DEFAULT_SPEED,
   formatDurationHuman,
+  formatSpeed,
   formatTime,
 } from './formats.js';
 import {
@@ -26,8 +28,10 @@ import {
 import {
   buildLibraryBackup,
   getLocalDateKey,
+  matchBackupTrackProgress,
   parseLibraryBackup,
   recordListeningSeconds,
+  remapBackupBookmark,
 } from './backup.js';
 import {
   collectFilesFromDataTransfer,
@@ -36,7 +40,7 @@ import {
   normalizeInputFileList,
   pickDirectoryWithNativeAPI,
 } from './importer.js';
-import { LectioPlayer } from './player.js';
+import { isVoiceBoostSupported, LectioPlayer } from './player.js';
 import {
   createBookmarkData,
   exportBookmarksToJSON,
@@ -46,7 +50,7 @@ import {
 import { downloadTextFile, ICONS, showToast } from './ui-utils.js';
 import { initModals } from './modals.js';
 import { initShortcuts } from './shortcuts.js';
-import { createLibraryView } from './views/library.js';
+import { createLibraryView, getBookStatus } from './views/library.js';
 import { createPlayerView } from './views/player.js';
 
 const player = new LectioPlayer();
@@ -101,15 +105,14 @@ const els = {
   dropZone: document.getElementById('dropZone'),
   uploadFolderBtn: document.getElementById('uploadFolderBtn'),
   uploadFilesBtn: document.getElementById('uploadFilesBtn'),
+  libraryToolbar: document.getElementById('libraryToolbar'),
   librarySearchInput: document.getElementById('librarySearchInput'),
   libraryFilterSelect: document.getElementById('libraryFilterSelect'),
   librarySortSelect: document.getElementById('librarySortSelect'),
   libraryStatsPill: document.getElementById('libraryStatsPill'),
   storageInfo: document.getElementById('storageInfo'),
-  libraryEmpty: document.getElementById('libraryEmpty'),
   booksGrid: document.getElementById('booksGrid'),
 
-  backToLibraryBtn: document.getElementById('backToLibraryBtn'),
   playerCoverWrap: document.getElementById('playerCoverWrap'),
   playerChapterBadge: document.getElementById('playerChapterBadge'),
   playerBookTitle: document.getElementById('playerBookTitle'),
@@ -151,6 +154,7 @@ const els = {
   loopClearBtn: document.getElementById('loopClearBtn'),
   speedToggleBtn: document.getElementById('speedToggleBtn'),
   speedCompactReadout: document.getElementById('speedCompactReadout'),
+  activeLoopPill: document.getElementById('activeLoopPill'),
   speedConsole: document.getElementById('speedConsole'),
   speedReadoutBtn: document.getElementById('speedReadoutBtn'),
   speedExactInput: document.getElementById('speedExactInput'),
@@ -172,6 +176,7 @@ const els = {
   appendFilesBtn: document.getElementById('appendFilesBtn'),
   chaptersList: document.getElementById('chaptersList'),
 
+  bookmarksToolbar: document.getElementById('bookmarksToolbar'),
   bookmarkSearchInput: document.getElementById('bookmarkSearchInput'),
   bookmarkSortSelect: document.getElementById('bookmarkSortSelect'),
   bookmarkFilterChips: document.getElementById('bookmarkFilterChips'),
@@ -190,7 +195,6 @@ const els = {
   miniSpeedBadge: document.getElementById('miniSpeedBadge'),
   miniSkipBackBtn: document.getElementById('miniSkipBackBtn'),
   miniSkipBackLabel: document.getElementById('miniSkipBackLabel'),
-  miniBookmarkBtn: document.getElementById('miniBookmarkBtn'),
   miniPlayPauseBtn: document.getElementById('miniPlayPauseBtn'),
 
   dragOverlay: document.getElementById('dragOverlay'),
@@ -279,6 +283,10 @@ function switchView(view) {
   if (view === 'player' && !player.book) return;
   state.view = view;
   const isLibrary = view === 'library';
+  if (isLibrary) {
+    syncActiveBookIntoState();
+    libraryView?.renderBooksGrid();
+  }
   els.libraryView.classList.toggle('hidden', !isLibrary);
   els.playerView.classList.toggle('hidden', isLibrary);
   els.navLibraryBtn.classList.toggle('active', isLibrary);
@@ -311,6 +319,7 @@ function setSpeedConsoleOpen(open) {
   els.speedConsole.classList.toggle('hidden', !open);
   els.speedToggleBtn.setAttribute('aria-expanded', String(open));
   els.speedToggleBtn.classList.toggle('open', open);
+  els.speedToggleBtn.parentElement?.classList.toggle('console-open', open);
 }
 
 function renderLibraryStatsPill() {
@@ -325,6 +334,36 @@ function renderLibraryStatsPill() {
   const streakPart = stats.streakDays > 0 ? ` · ${stats.streakDays}d streak` : '';
   els.libraryStatsPill.textContent = `Today: ${todayLabel}${streakPart}`;
   els.libraryStatsPill.classList.remove('hidden');
+}
+
+/**
+ * Bookmarks store a copy of their chapter's position (trackOrder) and title
+ * (trackTitle) for sorting and export. Re-sync those copies after chapters are
+ * reordered, renamed or deleted so book order and exported notes stay correct.
+ */
+async function syncBookmarksWithTracks({ renamedTrackId = null, oldTitle = '', newTitle = '' } = {}) {
+  const orderById = new Map(player.tracks.map((t, i) => [t.id, i]));
+  const changed = [];
+  state.activeBookBookmarks = state.activeBookBookmarks.map((bm) => {
+    let next = bm;
+    const order = orderById.get(bm.trackId);
+    if (order !== undefined && order !== bm.trackOrder) {
+      next = { ...next, trackOrder: order };
+    }
+    if (renamedTrackId && bm.trackId === renamedTrackId && oldTitle) {
+      // trackTitle may carry an embedded-chapter suffix: "File title — Chapter"
+      if (next.trackTitle === oldTitle) {
+        next = { ...next, trackTitle: newTitle };
+      } else if (String(next.trackTitle || '').startsWith(`${oldTitle} — `)) {
+        next = { ...next, trackTitle: newTitle + next.trackTitle.slice(oldTitle.length) };
+      }
+    }
+    if (next !== bm) changed.push(next);
+    return next;
+  });
+  for (const bm of changed) {
+    await putBookmark(bm);
+  }
 }
 
 async function handleManageTrack(action, idx) {
@@ -343,6 +382,7 @@ async function handleManageTrack(action, idx) {
     if (player.currentTrackIndex === idx) player.currentTrackIndex = swapIdx;
     else if (player.currentTrackIndex === swapIdx) player.currentTrackIndex = idx;
     await updateTracksOrder(tracks);
+    await syncBookmarksWithTracks();
     await player.persistProgress(true);
     playerView.renderPlayerAll();
     return;
@@ -358,9 +398,13 @@ async function handleManageTrack(action, idx) {
       notify('A textbook must keep at least 1 chapter. Delete the textbook from the Library instead.', { isError: true });
       return;
     }
+    const trackBookmarkCount = state.activeBookBookmarks.filter((bm) => bm.trackId === track.id).length;
+    const bookmarkNote = trackBookmarkCount > 0
+      ? ` Its ${trackBookmarkCount} bookmark${trackBookmarkCount === 1 ? '' : 's'} will also be deleted.`
+      : '';
     const confirmed = await modals.confirmAction({
       title: 'Delete Chapter?',
-      message: `Remove "${track.title}" from "${player.book.title}"? This deletes its offline audio file.`,
+      message: `Remove "${track.title}" from "${player.book.title}"? This deletes its offline audio file.${bookmarkNote}`,
       confirmLabel: 'Delete Chapter',
       isDanger: true,
     });
@@ -368,12 +412,14 @@ async function handleManageTrack(action, idx) {
 
     const wasPlaying = player.isPlaying;
     const deletedActive = idx === player.currentTrackIndex;
-    await deleteTrack(track.id);
+    const deletedBookmarkIds = new Set(await deleteTrack(track.id));
+    state.activeBookBookmarks = state.activeBookBookmarks.filter((bm) => !deletedBookmarkIds.has(bm.id));
     tracks.splice(idx, 1);
     for (let i = 0; i < tracks.length; i++) {
       tracks[i].order = i;
     }
     await updateTracksOrder(tracks);
+    await syncBookmarksWithTracks();
 
     const totalDuration = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
     const updatedBook = await updateBook(player.book.id, {
@@ -406,7 +452,10 @@ async function handleExportBackup() {
     getAllBookmarks(),
     getAllSettings(),
   ]);
-  const json = buildLibraryBackup({ books, bookmarks, settings });
+  // Book progress is computed from per-file progress, so back that up too
+  const trackLists = await Promise.all(books.map((b) => getTracksForBook(b.id)));
+  const tracksByBook = new Map(books.map((b, i) => [b.id, trackLists[i]]));
+  const json = buildLibraryBackup({ books, bookmarks, settings, tracksByBook });
   const stamp = getLocalDateKey();
   downloadTextFile(`lectio-backup-${stamp}.json`, json, 'application/json;charset=utf-8');
   notify(`Exported backup (${books.length} books, ${bookmarks.length} bookmarks)`);
@@ -417,6 +466,15 @@ async function handleImportBackup(file) {
     const text = await file.text();
     const { settings, books, bookmarks } = parseLibraryBackup(text);
 
+    // Pause first and let the resulting progress save finish, so no delayed
+    // write from playback overwrites what is about to be restored.
+    if (player.book) {
+      player.pause();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await player.persistProgress(true);
+    }
+
+    // settings are already filtered to known keys and valid values
     for (const [key, val] of Object.entries(settings)) {
       await setSetting(key, val);
     }
@@ -424,9 +482,11 @@ async function handleImportBackup(file) {
     if (settings.theme) applyTheme(settings.theme);
     if (Array.isArray(settings.pinnedSpeeds) && settings.pinnedSpeeds.length > 0) {
       state.pinnedSpeeds = settings.pinnedSpeeds;
+      playerView?.renderSpeedControls(player.playbackRate);
     }
     if (typeof settings.preservesPitch === 'boolean') {
       player.preservesPitch = settings.preservesPitch;
+      player._applyPlaybackRateToAudio();
     }
     if (typeof settings.autoRewind === 'boolean') {
       player.autoRewind = settings.autoRewind;
@@ -436,6 +496,16 @@ async function handleImportBackup(file) {
     }
     if (settings.skipBackSeconds || settings.skipForwardSeconds) {
       player.setSkipIntervals(settings.skipBackSeconds || 15, settings.skipForwardSeconds || 30);
+    }
+    if (typeof settings.librarySort === 'string') {
+      state.librarySort = settings.librarySort;
+      els.librarySortSelect.value = settings.librarySort;
+    }
+    if (typeof settings.speedConsoleOpen === 'boolean') {
+      setSpeedConsoleOpen(settings.speedConsoleOpen);
+    }
+    if (typeof settings.lastPlaybackRate === 'number' && !player.book) {
+      player.playbackRate = clampSpeed(settings.lastPlaybackRate);
     }
     if (settings.listeningStats) {
       state.listeningStats = recordListeningSeconds(settings.listeningStats, 0);
@@ -448,10 +518,31 @@ async function handleImportBackup(file) {
 
     let restoredBooks = 0;
     const idMap = new Map();
+    const tracksByTargetBook = new Map();
     for (const b of books) {
       const match = byId.get(b.id) || byTitle.get(String(b.title || '').trim().toLowerCase());
       if (match) {
         idMap.set(b.id, match.id);
+        const targetTracks = await getTracksForBook(match.id);
+        tracksByTargetBook.set(match.id, targetTracks);
+        if (Array.isArray(b.tracks)) {
+          for (const tp of matchBackupTrackProgress(b.tracks, targetTracks)) {
+            await updateTrack(tp.id, { currentTime: tp.currentTime, completed: tp.completed });
+          }
+        } else if (targetTracks.length > 0) {
+          const safeIdx = Math.max(0, Math.min(b.currentTrackIndex || 0, targetTracks.length - 1));
+          if (b.completed) {
+            for (const t of targetTracks) {
+              await updateTrack(t.id, { currentTime: t.duration || 0, completed: true });
+            }
+          } else {
+            const targetTrack = targetTracks[safeIdx];
+            await updateTrack(targetTrack.id, {
+              currentTime: Math.max(0, Number(b.currentTime) || 0),
+              completed: false,
+            });
+          }
+        }
         await updateBook(match.id, {
           currentTrackIndex: Math.max(0, Math.min(b.currentTrackIndex || 0, Math.max(0, (match.trackCount || 1) - 1))),
           currentTime: Math.max(0, Number(b.currentTime) || 0),
@@ -464,6 +555,7 @@ async function handleImportBackup(file) {
     }
 
     const existingBookmarks = await getAllBookmarks();
+    const existingIds = new Set(existingBookmarks.map((bm) => bm.id));
     const existingKeys = new Set(
       existingBookmarks.map((bm) => `${bm.bookId}::${bm.trackOrder}::${Math.round(bm.time || 0)}::${bm.title}`)
     );
@@ -472,14 +564,17 @@ async function handleImportBackup(file) {
     for (const bm of bookmarks) {
       const targetBookId = idMap.get(bm.bookId) || byTitle.get(String(bm.bookTitle || '').trim().toLowerCase())?.id;
       if (!targetBookId) continue;
+      // An existing bookmark with the same id is already here (possibly edited
+      // since the backup); never overwrite it with the older copy.
+      if (bm.id && existingIds.has(bm.id)) continue;
       const dedupKey = `${targetBookId}::${bm.trackOrder ?? 0}::${Math.round(bm.time || 0)}::${bm.title}`;
       if (existingKeys.has(dedupKey)) continue;
       existingKeys.add(dedupKey);
-      await putBookmark({
-        ...bm,
-        id: bm.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        bookId: targetBookId,
-      });
+      if (!tracksByTargetBook.has(targetBookId)) {
+        tracksByTargetBook.set(targetBookId, await getTracksForBook(targetBookId));
+      }
+      // Re-point at the restored book's tracks (ids differ after a re-import)
+      await putBookmark(remapBackupBookmark(bm, targetBookId, tracksByTargetBook.get(targetBookId)));
       restoredBookmarks++;
     }
 
@@ -505,9 +600,25 @@ let modals;
 let libraryView;
 let playerView;
 
+function syncActiveBookIntoState() {
+  if (!player.book) return;
+  const bp = player.getBookProgress();
+  player.book.currentTrackIndex = player.currentTrackIndex;
+  player.book.currentTime = player.currentTime;
+  player.book.bookTime = bp.currentBookTime;
+  player.book.completed = bp.allCompleted;
+  player.book.playbackRate = player.playbackRate;
+
+  const idx = state.books.findIndex((b) => b.id === player.book.id);
+  if (idx >= 0) {
+    state.books[idx] = { ...state.books[idx], ...player.book };
+  }
+}
+
 async function refreshLibrary() {
   const [books, allBookmarks] = await Promise.all([getAllBooks(), getAllBookmarks()]);
   state.books = books;
+  syncActiveBookIntoState();
   const counts = new Map();
   for (const bm of allBookmarks) {
     counts.set(bm.bookId, (counts.get(bm.bookId) || 0) + 1);
@@ -518,13 +629,68 @@ async function refreshLibrary() {
 }
 
 async function openBookInPlayer(bookId, autoplay = false) {
-  const book = state.books.find((b) => b.id === bookId) || (await getBook(bookId));
+  if (player.book?.id === bookId) {
+    syncActiveBookIntoState();
+    els.navPlayerBtn.disabled = false;
+    setSetting('lastOpenBookId', bookId).catch(() => {});
+
+    if (autoplay && getBookStatus(player.book) === 'completed') {
+      const resetTracks = await resetTracksProgress(bookId);
+      const resetBook = (await updateBook(bookId, {
+        currentTrackIndex: 0,
+        currentTime: 0,
+        bookTime: 0,
+        completed: false,
+      })) || {
+        ...player.book,
+        currentTrackIndex: 0,
+        currentTime: 0,
+        bookTime: 0,
+        completed: false,
+      };
+      player.book = resetBook;
+      player.tracks = resetTracks.length > 0
+        ? resetTracks
+        : player.tracks.map((t) => ({ ...t, currentTime: 0, completed: false }));
+      await player.loadTrack(0, 0, true);
+      syncActiveBookIntoState();
+    } else if (autoplay && !player.isPlaying) {
+      await player.play();
+    }
+
+    switchView('player');
+    playerView.renderPlayerAll();
+    return;
+  }
+
+  if (player.book) {
+    await player.persistProgress(true);
+    syncActiveBookIntoState();
+  }
+
+  let book = (await getBook(bookId)) || state.books.find((b) => b.id === bookId);
   if (!book) return;
 
-  const [tracks, bookmarks] = await Promise.all([
+  let [tracks, bookmarks] = await Promise.all([
     getTracksForBook(book.id),
     getBookmarksForBook(book.id),
   ]);
+
+  if (autoplay && getBookStatus(book) === 'completed') {
+    tracks = await resetTracksProgress(book.id);
+    book = (await updateBook(book.id, {
+      currentTrackIndex: 0,
+      currentTime: 0,
+      bookTime: 0,
+      completed: false,
+    })) || {
+      ...book,
+      currentTrackIndex: 0,
+      currentTime: 0,
+      bookTime: 0,
+      completed: false,
+    };
+  }
 
   state.activeBookBookmarks = bookmarks;
   state.chapterQuery = '';
@@ -533,6 +699,7 @@ async function openBookInPlayer(bookId, autoplay = false) {
   setSetting('lastOpenBookId', book.id).catch(() => {});
 
   await player.openBook(book, tracks, { autoplay });
+  syncActiveBookIntoState();
   switchView('player');
   playerView.renderPlayerAll();
 }
@@ -566,6 +733,14 @@ async function handleResetBookProgress(book) {
   });
   if (!confirmed) return;
 
+  // Pause first and let the resulting progress save finish, so no in-flight
+  // write can land after the reset and put the old position back.
+  if (player.book?.id === book.id) {
+    player.pause();
+    await new Promise((resolve) => setTimeout(resolve, 0)); // 'pause' event fires as a task
+    await player.persistProgress(true);
+  }
+
   const resetPatch = {
     currentTrackIndex: 0,
     currentTime: 0,
@@ -583,9 +758,18 @@ async function handleResetBookProgress(book) {
   notify(`Reset progress for "${book.title}"`);
 }
 
-function getEffectiveBookmarkTrack(track) {
-  const embeddedCh = player.getCurrentEmbeddedChapter();
+function getEffectiveBookmarkTrack(track, time = player.currentTime) {
+  const embeddedCh = player.getCurrentEmbeddedChapter(time, track);
   return embeddedCh ? { ...track, title: `${track.title} — ${embeddedCh.title}` } : track;
+}
+
+function computeBookmarkBookTime(trackId, time) {
+  const idx = player.tracks.findIndex((t) => t.id === trackId);
+  if (idx < 0) return Math.max(0, Number(time) || 0);
+  const trackDur = idx === player.currentTrackIndex
+    ? (player.duration || player.tracks[idx]?.duration || 0)
+    : (player.tracks[idx]?.duration || 0);
+  return computeTracksBookProgress(player.tracks, idx, time, trackDur).currentBookTime;
 }
 
 async function createQuickBookmark() {
@@ -594,7 +778,7 @@ async function createQuickBookmark() {
 
   const bm = createBookmarkData({
     book: player.book,
-    track: getEffectiveBookmarkTrack(track),
+    track: getEffectiveBookmarkTrack(track, player.currentTime),
     time: player.currentTime,
     bookTime: player.getBookProgress().currentBookTime,
     speed: player.playbackRate,
@@ -610,7 +794,10 @@ async function createQuickBookmark() {
 
   notify(`Bookmarked at ${formatTime(bm.time)}`, {
     actionLabel: 'Add Note',
-    onAction: () => modals.openBookmarkModal(bm),
+    onAction: () => {
+      if (player.book?.id !== bm.bookId) return;
+      modals.openBookmarkModal(bm);
+    },
   });
 }
 
@@ -624,14 +811,21 @@ async function handleDeleteBookmark(bm) {
   notify('Bookmark deleted', {
     actionLabel: 'Undo',
     onAction: async () => {
-      await putBookmark(bm);
-      if (!state.activeBookBookmarks.some((item) => item.id === bm.id)) {
-        state.activeBookBookmarks.push(bm);
+      const tracks = await getTracksForBook(bm.bookId);
+      if (!tracks.some((t) => t.id === bm.trackId)) {
+        notify('Cannot restore bookmark: its chapter was deleted.', { isError: true });
+        return;
       }
-      playerView.renderScrubMarkers();
-      playerView.renderChaptersList();
-      playerView.renderBookmarksPanel();
-      refreshLibrary();
+      await putBookmark(bm);
+      if (player.book?.id === bm.bookId) {
+        if (!state.activeBookBookmarks.some((item) => item.id === bm.id)) {
+          state.activeBookBookmarks.push(bm);
+        }
+        playerView.renderScrubMarkers();
+        playerView.renderChaptersList();
+        playerView.renderBookmarksPanel();
+      }
+      await refreshLibrary();
       notify('Bookmark restored');
     },
   });
@@ -690,9 +884,17 @@ async function runImport(entries, targetBookId = null, bookTitleOverride = '') {
     notify(`Imported ${result.importedCount} chapter${result.importedCount === 1 ? '' : 's'}${suffix}`);
 
     if (resolvedTargetBookId && player.book?.id === resolvedTargetBookId) {
-      const tracks = await getTracksForBook(resolvedTargetBookId);
+      const [tracks, bookmarks] = await Promise.all([
+        getTracksForBook(resolvedTargetBookId),
+        getBookmarksForBook(resolvedTargetBookId),
+      ]);
       player.tracks = tracks;
+      const activeIdx = tracks.findIndex((t) => t.id === player._loadedTrackId);
+      if (activeIdx >= 0) {
+        player.currentTrackIndex = activeIdx;
+      }
       player.book = result.book;
+      state.activeBookBookmarks = bookmarks;
       playerView.renderPlayerAll();
     } else if (result.book) {
       await openBookInPlayer(result.book.id, false);
@@ -727,7 +929,6 @@ function wireEvents() {
   els.brandBtn.addEventListener('click', () => switchView('library'));
   els.navLibraryBtn.addEventListener('click', () => switchView('library'));
   els.navPlayerBtn.addEventListener('click', () => switchView('player'));
-  els.backToLibraryBtn.addEventListener('click', () => switchView('library'));
 
   els.themeToggleBtn.addEventListener('click', () => {
     const next = state.theme === 'dark' ? 'light' : 'dark';
@@ -735,7 +936,10 @@ function wireEvents() {
     setSetting('theme', next).catch(() => {});
   });
 
-  els.shortcutsBtn.addEventListener('click', () => modals.toggleShortcutsModal());
+  els.shortcutsBtn.addEventListener('click', () => {
+    modals.closeSettingsModal();
+    modals.toggleShortcutsModal();
+  });
 
   const openSettings = () => modals.openSettingsModal({
     stats: state.listeningStats,
@@ -829,6 +1033,11 @@ function wireEvents() {
     const entries = await collectFilesFromDataTransfer(e.dataTransfer);
     const appendTarget = state.view === 'player' && player.book ? player.book.id : null;
     await runImport(entries, appendTarget);
+  });
+  window.addEventListener('dragend', () => {
+    dragDepth = 0;
+    els.dragOverlay.classList.add('hidden');
+    els.dropZone.classList.remove('drag-active');
   });
 
   // Library Search, Filter, Sort & DropZone Keyboard Activation
@@ -929,17 +1138,25 @@ function wireEvents() {
   });
   els.pitchToggleInput.addEventListener('change', (e) => player.setPreservesPitch(e.target.checked));
   els.autoRewindToggleInput.addEventListener('change', (e) => player.setAutoRewind(e.target.checked));
-  els.voiceBoostToggleInput.addEventListener('change', (e) => player.setVoiceBoost(e.target.checked));
+  if (isVoiceBoostSupported()) {
+    els.voiceBoostToggleInput.addEventListener('change', (e) => player.setVoiceBoost(e.target.checked));
+  } else {
+    // Hidden on iOS: Web Audio stops when the screen locks there
+    els.voiceBoostToggleInput.closest('label')?.classList.add('hidden');
+  }
 
   els.loopABtn.addEventListener('click', () => player.setLoopA());
   els.loopBBtn.addEventListener('click', () => player.setLoopB());
   els.loopClearBtn.addEventListener('click', () => player.clearLoop());
+  els.activeLoopPill?.addEventListener('click', () => player.clearLoop());
 
   els.manageChaptersBtn.addEventListener('click', () => {
     state.managingChapters = !state.managingChapters;
     els.manageChaptersBtn.classList.toggle('active', state.managingChapters);
     els.manageChaptersBtn.setAttribute('aria-pressed', String(state.managingChapters));
     els.manageChaptersBtn.textContent = state.managingChapters ? 'Done' : 'Manage';
+    els.appendFolderBtn.classList.toggle('hidden', !state.managingChapters);
+    els.appendFilesBtn.classList.toggle('hidden', !state.managingChapters);
     playerView.renderChaptersList();
   });
 
@@ -966,9 +1183,11 @@ function wireEvents() {
     if (e.key === 'Enter') {
       e.preventDefault();
       commitExactSpeed();
+      els.speedReadoutBtn.focus();
     } else if (e.key === 'Escape') {
       els.speedExactInput.classList.add('hidden');
       els.speedReadoutBtn.classList.remove('hidden');
+      els.speedReadoutBtn.focus();
     }
   });
 
@@ -978,7 +1197,7 @@ function wireEvents() {
       state.pinnedSpeeds = [...state.pinnedSpeeds, cur].sort((a, b) => a - b);
       setSetting('pinnedSpeeds', state.pinnedSpeeds).catch(() => {});
       playerView.renderSpeedControls(cur);
-      notify(`Pinned ${cur.toFixed(2)}×`);
+      notify(`Pinned ${formatSpeed(cur)}`);
     }
   });
 
@@ -1182,10 +1401,16 @@ async function init() {
       if (!player.book || !track) return;
 
       if (editingBookmark) {
+        const bmTrack = player.tracks.find((t) => t.id === editingBookmark.trackId);
+        const trackTitle = bmTrack && player.getEmbeddedChapters(bmTrack).length > 0
+          ? getEffectiveBookmarkTrack(bmTrack, time).title
+          : editingBookmark.trackTitle;
         const updated = {
           ...editingBookmark,
+          trackTitle,
           time,
-          title: title.trim() || `${editingBookmark.trackTitle} · ${formatTime(time)}`,
+          bookTime: computeBookmarkBookTime(editingBookmark.trackId, time),
+          title: title.trim() || `${trackTitle} · ${formatTime(time)}`,
           note: note.trim(),
           category,
           updatedAt: Date.now(),
@@ -1195,11 +1420,12 @@ async function init() {
         if (idx >= 0) state.activeBookBookmarks[idx] = updated;
         notify('Bookmark updated');
       } else {
+        const effectiveTrack = getEffectiveBookmarkTrack(track, time);
         const created = createBookmarkData({
           book: player.book,
-          track: getEffectiveBookmarkTrack(track),
+          track: effectiveTrack,
           time,
-          bookTime: player.getBookProgress().currentBookTime,
+          bookTime: computeBookmarkBookTime(track.id, time),
           speed: player.playbackRate,
           title,
           note,
@@ -1226,9 +1452,11 @@ async function init() {
     },
     onResetBookProgress: handleResetBookProgress,
     onRenameTrack: async (track, title) => {
+      const oldTitle = track.title;
       await updateTrack(track.id, { title });
       const target = player.tracks.find((t) => t.id === track.id);
       if (target) target.title = title;
+      await syncBookmarksWithTracks({ renamedTrackId: track.id, oldTitle, newTitle: title });
       playerView.renderPlayerAll();
       notify('Chapter renamed');
     },
@@ -1268,14 +1496,45 @@ async function init() {
 
   wireEvents();
 
-  setInterval(() => {
-    if (!player.isPlaying) return;
-    state.listeningStats = recordListeningSeconds(state.listeningStats, 5);
+  let lastStatsTickAt = null;
+  function flushListeningStats() {
+    if (lastStatsTickAt === null) return;
+    const now = Date.now();
+    const elapsed = Math.floor((now - lastStatsTickAt) / 1000);
+    if (elapsed < 1) return;
+    lastStatsTickAt += elapsed * 1000;
+    const delta = Math.min(elapsed, 180);
+    state.listeningStats = recordListeningSeconds(state.listeningStats, delta);
     setSetting('listeningStats', state.listeningStats).catch(() => {});
     renderLibraryStatsPill();
     if (els.settingsModal.open) {
       modals.updateSettingsStatsView(state.listeningStats);
     }
+  }
+
+  player.addEventListener('statechange', () => {
+    if (player.isPlaying) {
+      if (lastStatsTickAt === null) lastStatsTickAt = Date.now();
+    } else {
+      flushListeningStats();
+      lastStatsTickAt = null;
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (player.isPlaying) flushListeningStats();
+  });
+
+  setInterval(() => {
+    if (!player.isPlaying) {
+      lastStatsTickAt = null;
+      return;
+    }
+    if (lastStatsTickAt === null) {
+      lastStatsTickAt = Date.now();
+      return;
+    }
+    flushListeningStats();
   }, 5000);
 
   els.retryInitBtn.addEventListener('click', () => {
@@ -1295,7 +1554,7 @@ async function init() {
       player.autoRewind = settings.autoRewind;
     }
     if (typeof settings.voiceBoost === 'boolean') {
-      player.voiceBoost = settings.voiceBoost;
+      player.voiceBoost = settings.voiceBoost && isVoiceBoostSupported();
     }
     if (settings.skipBackSeconds || settings.skipForwardSeconds) {
       player.setSkipIntervals(settings.skipBackSeconds || 15, settings.skipForwardSeconds || 30);

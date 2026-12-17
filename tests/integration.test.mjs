@@ -411,10 +411,18 @@ test('LectioPlayer supports A-B looping, configurable skip intervals, voice boos
   assert.equal(player.skipForwardSeconds, 45);
   assert.equal(await db.getSetting('skipBackSeconds'), 10);
 
-  // Voice boost safely sets state even without AudioContext in Node
+  // Voice boost: unavailable without Web Audio (stays off), enabled where supported.
+  // The stub AudioContext lacks real nodes, so routing fails safely inside try/catch.
   player.setVoiceBoost(true);
-  assert.equal(player.voiceBoost, true);
-  assert.equal(await db.getSetting('voiceBoost'), true);
+  assert.equal(player.voiceBoost, false);
+  globalThis.window = { AudioContext: function AudioContext() {} };
+  try {
+    player.setVoiceBoost(true);
+    assert.equal(player.voiceBoost, true);
+    assert.equal(await db.getSetting('voiceBoost'), true);
+  } finally {
+    delete globalThis.window;
+  }
 
   // A-B loop cycles and wraps playback at boundary B -> A
   player.seekTo(20, { persist: false });
@@ -530,4 +538,217 @@ test('LectioPlayer tracks and resumes each audio file independently without comp
   assert.equal(reset.every((t) => t.currentTime === 0 && t.completed === false), true);
 
   await player.unloadBook({ persist: false });
+});
+
+test('deleteTrack also removes that track\'s bookmarks, leaving others', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+  await db.putTracksWithBlobs(
+    [
+      { id: 'dt-1', bookId: 'dt-book', order: 0, title: 'One' },
+      { id: 'dt-2', bookId: 'dt-book', order: 1, title: 'Two' },
+    ],
+    [
+      { trackId: 'dt-1', bookId: 'dt-book', blob: new Blob(['1']) },
+      { trackId: 'dt-2', bookId: 'dt-book', blob: new Blob(['2']) },
+    ]
+  );
+  await db.putBookmark({ id: 'bm-a', bookId: 'dt-book', trackId: 'dt-1', time: 1 });
+  await db.putBookmark({ id: 'bm-b', bookId: 'dt-book', trackId: 'dt-2', time: 2 });
+
+  const deleted = await db.deleteTrack('dt-1');
+  assert.deepEqual(deleted, ['bm-a']);
+  const remaining = await db.getBookmarksForBook('dt-book');
+  assert.deepEqual(remaining.map((b) => b.id), ['bm-b']);
+  assert.equal(await db.getAudioBlob('dt-1'), null);
+});
+
+test('A-B loop with B at the end of the file loops instead of advancing', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+  const tracks = [
+    { id: 'lp-1', bookId: 'lp-book', order: 0, title: 'One', fileName: '1.mp3', mimeType: 'audio/mpeg', duration: 120 },
+    { id: 'lp-2', bookId: 'lp-book', order: 1, title: 'Two', fileName: '2.mp3', mimeType: 'audio/mpeg', duration: 120 },
+  ];
+  await db.putBook({ id: 'lp-book', title: 'Loop', trackCount: 2, totalDuration: 240, currentTrackIndex: 0, currentTime: 0 });
+  await db.putTracksWithBlobs(tracks, tracks.map((t) => ({ trackId: t.id, bookId: 'lp-book', blob: new Blob(['x']) })));
+
+  const player = new LectioPlayer();
+  await player.openBook(await db.getBook('lp-book'), await db.getTracksForBook('lp-book'), { autoplay: false });
+  await tick(15);
+  player.setLoopA(100);
+  player.setLoopB(120);
+  player.audio._emitEnded();
+  await tick(20);
+  assert.equal(player.currentTrackIndex, 0);
+  assert.equal(player.currentTime, 100);
+  await player.unloadBook({ persist: false });
+});
+
+
+test('voice boost is unavailable on iOS and iPadOS, available elsewhere', async () => {
+  const { isVoiceBoostSupported } = await import('../src/player.js');
+  const hadWindow = 'window' in globalThis;
+  const prevWindow = globalThis.window;
+  globalThis.window = { ...(prevWindow || {}), AudioContext: function AudioContext() {} };
+  try {
+    assert.equal(isVoiceBoostSupported({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' }), false);
+    assert.equal(isVoiceBoostSupported({ userAgent: 'Mozilla/5.0 (Macintosh)', platform: 'MacIntel', maxTouchPoints: 5 }), false);
+    assert.equal(isVoiceBoostSupported({ userAgent: 'Mozilla/5.0 (Macintosh)', platform: 'MacIntel', maxTouchPoints: 0 }), true);
+    assert.equal(isVoiceBoostSupported({ userAgent: 'Mozilla/5.0 (Linux; Android 15)' }), true);
+  } finally {
+    if (hadWindow) globalThis.window = prevWindow;
+    else delete globalThis.window;
+  }
+});
+
+test('findDuplicateBook skips generic folder name false positives and merge keeps natural chapter order', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const bookEntries = [
+    makeFakeAudioFile('01_Limits.mp3', 'Lectures/01_Limits.mp3', 100),
+    makeFakeAudioFile('03_Integrals.m4b', 'Lectures/03_Integrals.m4b', 300),
+  ];
+  const initial = await importFiles({ entries: bookEntries });
+  const existingBooks = await db.getAllBooks();
+
+  // Different course folder also named "Lectures" with 2 tracks -> must not match as duplicate
+  const unrelatedEntries = [
+    makeFakeAudioFile('01_Mechanics.mp3', 'Lectures/01_Mechanics.mp3', 111),
+    makeFakeAudioFile('02_Optics.mp3', 'Lectures/02_Optics.mp3', 222),
+  ];
+  const falseDup = await findDuplicateBook(unrelatedEntries, existingBooks, db.getTracksForBook);
+  assert.equal(falseDup, null);
+
+  // Merge missing middle track 02_Derivatives.m4a -> sorts into [01, 02, 03]
+  const mergeEntries = [
+    makeFakeAudioFile('01_Limits.mp3', 'Lectures/01_Limits.mp3', 100),
+    makeFakeAudioFile('02_Derivatives.m4a', 'Lectures/02_Derivatives.m4a', 200),
+  ];
+  const merged = await importFiles({
+    entries: mergeEntries,
+    targetBookId: initial.book.id,
+    skipExistingSignatures: true,
+  });
+  assert.equal(merged.importedCount, 1);
+  assert.equal(merged.duplicateSkippedCount, 1);
+
+  const ordered = await db.getTracksForBook(initial.book.id);
+  assert.deepEqual(
+    ordered.map((t) => t.fileName),
+    ['01_Limits.mp3', '02_Derivatives.m4a', '03_Integrals.m4b']
+  );
+  assert.deepEqual(
+    ordered.map((t) => t.order),
+    [0, 1, 2]
+  );
+});
+
+test('playing a completed book parked at the end restarts cleanly from Chapter 1', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const tracks = [
+    { id: 'cmp-1', bookId: 'cmp-book', order: 0, title: 'Ch 1', fileName: '01.mp3', mimeType: 'audio/mpeg', duration: 100, currentTime: 100, completed: true },
+    { id: 'cmp-2', bookId: 'cmp-book', order: 1, title: 'Ch 2', fileName: '02.mp3', mimeType: 'audio/mpeg', duration: 100, currentTime: 100, completed: true },
+  ];
+  await db.putBook({
+    id: 'cmp-book',
+    title: 'Finished Book',
+    trackCount: 2,
+    totalDuration: 200,
+    currentTrackIndex: 1,
+    currentTime: 100,
+    bookTime: 200,
+    completed: true,
+  });
+  await db.putTracksWithBlobs(tracks, tracks.map((t) => ({ trackId: t.id, bookId: 'cmp-book', blob: new Blob(['x']) })));
+
+  const player = new LectioPlayer();
+  player.audio.duration = 100;
+  await player.openBook(await db.getBook('cmp-book'), await db.getTracksForBook('cmp-book'), { autoplay: false });
+  await tick(15);
+
+  // Simulate user hitting Play at the end of a completed book
+  await player.play();
+  await tick(20);
+
+  assert.equal(player.currentTrackIndex, 0);
+  assert.equal(player.currentTime, 0);
+  assert.equal(player.isPlaying, true);
+  assert.equal(player.book.completed, false);
+  const persisted = await db.getTracksForBook('cmp-book');
+  assert.equal(persisted.every((t) => t.completed === false && t.currentTime === 0), true);
+
+  await player.unloadBook({ persist: false });
+});
+
+test('setLoopA at track end clamps below duration so ended loop never cycles at duration', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const tracks = [
+    { id: 'cl-1', bookId: 'cl-book', order: 0, title: 'One', fileName: '1.mp3', mimeType: 'audio/mpeg', duration: 120 },
+  ];
+  await db.putBook({ id: 'cl-book', title: 'Clamp Loop', trackCount: 1, totalDuration: 120, currentTrackIndex: 0, currentTime: 0 });
+  await db.putTracksWithBlobs(tracks, [{ trackId: 'cl-1', bookId: 'cl-book', blob: new Blob(['x']) }]);
+
+  const player = new LectioPlayer();
+  await player.openBook(await db.getBook('cl-book'), await db.getTracksForBook('cl-book'), { autoplay: false });
+  await tick(15);
+
+  player.setLoopA(120);
+  player.setLoopB(120);
+  assert.equal(player.loopA, 119.5);
+  assert.equal(player.loopB, 120);
+
+  player.audio._emitEnded();
+  await tick(20);
+  assert.equal(player.currentTime, 119.5);
+
+  await player.unloadBook({ persist: false });
+});
+
+test('switching or unloading books resets Sleep Timer UI and cancels in-flight loadTrack', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const bookA = { id: 'sl-a', title: 'Book A', trackCount: 1, totalDuration: 100, currentTrackIndex: 0, currentTime: 0 };
+  const bookB = { id: 'sl-b', title: 'Book B', trackCount: 1, totalDuration: 100, currentTrackIndex: 0, currentTime: 0 };
+  await db.putBook(bookA);
+  await db.putBook(bookB);
+  await db.putTracksWithBlobs(
+    [
+      { id: 'sl-ta', bookId: 'sl-a', order: 0, title: 'A1', fileName: 'a1.mp3', duration: 100 },
+      { id: 'sl-tb', bookId: 'sl-b', order: 0, title: 'B1', fileName: 'b1.mp3', duration: 100 },
+    ],
+    [
+      { trackId: 'sl-ta', bookId: 'sl-a', blob: new Blob(['a']) },
+      { trackId: 'sl-tb', bookId: 'sl-b', blob: new Blob(['b']) },
+    ]
+  );
+
+  const player = new LectioPlayer();
+  const sleepEvents = [];
+  player.addEventListener('sleeptimer', ({ detail }) => sleepEvents.push(detail));
+
+  await player.openBook(bookA, await db.getTracksForBook('sl-a'), { autoplay: false });
+  await tick(15);
+
+  player.setSleepTimer(15);
+  assert.equal(player.sleepMode, 'timer');
+
+  await player.openBook(bookB, await db.getTracksForBook('sl-b'), { autoplay: false });
+  assert.equal(player.sleepMode, 'off');
+  assert.equal(sleepEvents.some((e) => e.mode === 'off'), true);
+
+  // Start loadTrack without awaiting, then immediately unload -> stale load must not start playback
+  const pendingLoad = player.loadTrack(0, 0, true);
+  await player.unloadBook({ persist: false });
+  await pendingLoad;
+  await tick(15);
+
+  assert.equal(player.book, null);
+  assert.equal(player.isPlaying, false);
 });

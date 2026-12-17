@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lectio-v11';
+const CACHE_NAME = 'lectio-v15';
 
 const PRECACHE_ASSETS = [
   './',
@@ -21,13 +21,17 @@ const PRECACHE_ASSETS = [
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './icons/icon-maskable-192.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS))
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_ASSETS))
+      .then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -60,7 +64,14 @@ async function networkFirst(request, cacheKey = request) {
     // On a very slow connection, fall back to the cached copy after a timeout
     // (the network fetch keeps running and refreshes the cache for next time).
     const cached = await caches.match(cacheKey);
-    if (!cached) return await networkPromise;
+    if (!cached) {
+      const res = await networkPromise;
+      if (!res.ok && request.mode === 'navigate') {
+        const fallback = await caches.match('./index.html');
+        if (fallback) return fallback;
+      }
+      return res;
+    }
 
     let timer;
     const timeout = new Promise((resolve) => {
@@ -68,7 +79,8 @@ async function networkFirst(request, cacheKey = request) {
     });
     networkPromise.catch(() => {}); // avoid an unhandled rejection if the timeout wins
     try {
-      return await Promise.race([networkPromise, timeout]);
+      const res = await Promise.race([networkPromise, timeout]);
+      return res && res.ok ? res : cached;
     } finally {
       clearTimeout(timer);
     }

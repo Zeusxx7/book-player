@@ -6,7 +6,20 @@ import {
   normalizeAudioMime,
   stepSpeed,
 } from './formats.js';
-import { getAudioBlob, setSetting, updateBook, updateTrack } from './db.js';
+import { getAudioBlob, resetTracksProgress, setSetting, updateBook, updateTrack } from './db.js';
+
+/**
+ * Voice boost routes audio through Web Audio. On iOS/iPadOS that output is
+ * suspended when the screen locks or the app is backgrounded, which would stop
+ * an audiobook mid-listen, so the feature is disabled there.
+ */
+export function isVoiceBoostSupported(nav = typeof navigator !== 'undefined' ? navigator : null) {
+  if (typeof window === 'undefined' || !(window.AudioContext || window.webkitAudioContext)) return false;
+  if (!nav) return false;
+  const ua = String(nav.userAgent || '');
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+  return !isIOS;
+}
 
 // Volume fades to silence over this window before the sleep timer pauses playback
 const SLEEP_FADE_MS = 15000;
@@ -250,6 +263,15 @@ export class LectioPlayer extends EventTarget {
     });
 
     this.audio.addEventListener('ended', async () => {
+      // An A-B loop whose B point sits at the very end of the file can be passed
+      // before a timeupdate catches it; loop back instead of advancing.
+      const maxDur = this._getEffectiveDuration();
+      if (this.loopA !== null && this.loopB !== null && (maxDur <= 0 || this.loopA < maxDur - 0.05)) {
+        this.seekTo(this.loopA, { persist: false });
+        await this.play();
+        return;
+      }
+
       this.isPlaying = false;
       this._pausedAt = null;
 
@@ -388,6 +410,12 @@ export class LectioPlayer extends EventTarget {
     }
   }
 
+  _getEffectiveDuration() {
+    return Number.isFinite(this.audio.duration) && this.audio.duration > 0
+      ? this.audio.duration
+      : (this.duration || this.getCurrentTrack()?.duration || 0);
+  }
+
   getCurrentTrack() {
     return this.tracks[this.currentTrackIndex] || null;
   }
@@ -446,8 +474,6 @@ export class LectioPlayer extends EventTarget {
     this._pausedAt = null;
     this.loopA = null;
     this.loopB = null;
-    this.loopA = null;
-    this.loopB = null;
     this.book = book;
     this.tracks = tracks || [];
     this._loadedTrackId = null;
@@ -461,6 +487,7 @@ export class LectioPlayer extends EventTarget {
     }
     this.playbackRate = clampSpeed(book?.playbackRate ?? this.playbackRate);
 
+    ++this._loadToken;
     if (this.tracks.length === 0) {
       this._revokeObjectUrl();
       this.audio.removeAttribute('src');
@@ -544,6 +571,7 @@ export class LectioPlayer extends EventTarget {
 
     this._updateMediaMetadata();
     await this.persistProgress(true);
+    if (token !== this._loadToken) return;
     this._emit('trackchange', this.getState());
     this._emitStateChange('track');
 
@@ -553,6 +581,27 @@ export class LectioPlayer extends EventTarget {
   }
 
   async play() {
+    const maxDur = this._getEffectiveDuration();
+    if (
+      this.book &&
+      this.tracks.length > 0 &&
+      this.book.completed &&
+      this.currentTrackIndex === this.tracks.length - 1 &&
+      maxDur > 0 &&
+      this.currentTime >= maxDur - 1
+    ) {
+      for (const t of this.tracks) {
+        t.currentTime = 0;
+        t.completed = false;
+      }
+      this.currentTime = 0;
+      this.book.completed = false;
+      this.book.bookTime = 0;
+      await resetTracksProgress(this.book.id).catch(() => {});
+      await this.loadTrack(0, 0, true);
+      return;
+    }
+
     if (!this.audio.src) return;
     if (this.autoRewind && this._pausedAt !== null && this.currentTime > 0) {
       const rewindSec = computeAutoRewindSeconds(Date.now() - this._pausedAt);
@@ -567,6 +616,11 @@ export class LectioPlayer extends EventTarget {
       this._pausedAt = null;
     }
     this._applyPlaybackRateToAudio();
+    // A saved "voice boost: on" setting is applied lazily here, inside the user's
+    // play gesture, so the AudioContext is allowed to start.
+    if (this.voiceBoost && !this._audioCtx) {
+      this._applyVoiceBoost();
+    }
     if (this._audioCtx && this._audioCtx.state === 'suspended') {
       this._audioCtx.resume().catch(() => {});
     }
@@ -807,7 +861,13 @@ export class LectioPlayer extends EventTarget {
   }
 
   setLoopA(time = this.currentTime) {
-    const a = Math.max(0, Number(time) || 0);
+    const dur = this._getEffectiveDuration();
+    let a = Math.max(0, Number(time) || 0);
+    if (dur > 0.5) {
+      a = Math.min(a, dur - 0.5);
+    } else if (dur > 0) {
+      a = 0;
+    }
     this.loopA = a;
     if (this.loopB !== null && this.loopB <= a + 0.5) {
       this.loopB = null;
@@ -816,16 +876,30 @@ export class LectioPlayer extends EventTarget {
   }
 
   setLoopB(time = this.currentTime) {
+    const dur = this._getEffectiveDuration();
     let b = Math.max(0, Number(time) || 0);
+    if (dur > 0) {
+      b = Math.min(b, dur);
+    }
     if (this.loopA === null) {
-      this.loopA = Math.max(0, b - 10);
-      this.loopB = Math.max(this.loopA + 0.5, b);
+      let a = Math.max(0, b - 10);
+      if (dur > 0.5) a = Math.min(a, dur - 0.5);
+      else if (dur > 0) a = 0;
+      this.loopA = a;
+      this.loopB = dur > 0 ? Math.min(dur, Math.max(a + 0.5, b)) : Math.max(a + 0.5, b);
     } else if (b < this.loopA) {
       const prevA = this.loopA;
-      this.loopA = b;
-      this.loopB = Math.max(b + 0.5, prevA);
+      let a = b;
+      if (dur > 0.5) a = Math.min(a, dur - 0.5);
+      else if (dur > 0) a = 0;
+      this.loopA = a;
+      this.loopB = dur > 0 ? Math.min(dur, Math.max(a + 0.5, prevA)) : Math.max(a + 0.5, prevA);
     } else {
-      this.loopB = Math.max(this.loopA + 0.5, b);
+      let a = this.loopA;
+      if (dur > 0.5) a = Math.min(a, dur - 0.5);
+      else if (dur > 0) a = 0;
+      this.loopA = a;
+      this.loopB = dur > 0 ? Math.min(dur, Math.max(a + 0.5, b)) : Math.max(a + 0.5, b);
     }
     this._emitStateChange('loop');
   }
@@ -850,28 +924,30 @@ export class LectioPlayer extends EventTarget {
   }
 
   _applyVoiceBoost() {
-    if (typeof window === 'undefined') return;
+    if (!isVoiceBoostSupported()) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
 
     if (!this._audioCtx && !this.voiceBoost) return;
 
+    let pendingCtx = null;
     try {
       if (!this._audioCtx) {
-        this._audioCtx = new AudioCtx();
-        this._audioSource = this._audioCtx.createMediaElementSource(this.audio);
+        const ctx = new AudioCtx();
+        pendingCtx = ctx;
+        const source = ctx.createMediaElementSource(this.audio);
 
-        const highpass = this._audioCtx.createBiquadFilter();
+        const highpass = ctx.createBiquadFilter();
         highpass.type = 'highpass';
         highpass.frequency.value = 85;
 
-        const presence = this._audioCtx.createBiquadFilter();
+        const presence = ctx.createBiquadFilter();
         presence.type = 'peaking';
         presence.frequency.value = 2800;
         presence.Q.value = 1;
         presence.gain.value = 4;
 
-        const compressor = this._audioCtx.createDynamicsCompressor();
+        const compressor = ctx.createDynamicsCompressor();
         compressor.threshold.value = -24;
         compressor.knee.value = 12;
         compressor.ratio.value = 3;
@@ -880,8 +956,12 @@ export class LectioPlayer extends EventTarget {
 
         highpass.connect(presence);
         presence.connect(compressor);
-        compressor.connect(this._audioCtx.destination);
+        compressor.connect(ctx.destination);
+
+        this._audioCtx = ctx;
+        this._audioSource = source;
         this._voiceNodes = { highpass, presence, compressor };
+        pendingCtx = null;
       }
 
       if (this._audioCtx.state === 'suspended') {
@@ -895,12 +975,15 @@ export class LectioPlayer extends EventTarget {
         this._audioSource.connect(this._audioCtx.destination);
       }
     } catch {
+      if (pendingCtx) {
+        pendingCtx.close?.().catch?.(() => {});
+      }
       // Fall back silently if browser restricts Web Audio routing
     }
   }
 
   setVoiceBoost(enabled) {
-    this.voiceBoost = Boolean(enabled);
+    this.voiceBoost = Boolean(enabled) && isVoiceBoostSupported();
     this._applyVoiceBoost();
     setSetting('voiceBoost', this.voiceBoost).catch(() => {});
     this._emitStateChange('voiceboost');
@@ -1005,6 +1088,7 @@ export class LectioPlayer extends EventTarget {
   }
 
   clearSleepTimer(emit = true) {
+    const wasActive = this.sleepMode !== 'off' || this._sleepInterval !== null;
     if (this._sleepInterval) {
       clearInterval(this._sleepInterval);
       this._sleepInterval = null;
@@ -1014,8 +1098,10 @@ export class LectioPlayer extends EventTarget {
     this._sleepTargetChapterIndex = null;
     // Undo any fade so the next play starts at the user's volume
     this.audio.volume = this.volume;
-    if (emit) {
+    if (emit || wasActive) {
       this._emit('sleeptimer', { mode: 'off', remainingMs: 0 });
+    }
+    if (emit) {
       this._emitStateChange('sleep');
     }
   }
@@ -1026,13 +1112,16 @@ export class LectioPlayer extends EventTarget {
     if (!force && now - this._lastPersistAt < 2500) return;
 
     this._lastPersistAt = now;
+    const writes = [];
     const activeTrack = this.getCurrentTrack();
     if (activeTrack && this._loadedTrackId === activeTrack.id) {
       activeTrack.currentTime = this.currentTime;
-      updateTrack(activeTrack.id, {
-        currentTime: this.currentTime,
-        completed: Boolean(activeTrack.completed),
-      }).catch(() => {});
+      writes.push(
+        updateTrack(activeTrack.id, {
+          currentTime: this.currentTime,
+          completed: Boolean(activeTrack.completed),
+        })
+      );
     }
 
     const { currentBookTime, allCompleted } = this.getBookProgress();
@@ -1043,15 +1132,19 @@ export class LectioPlayer extends EventTarget {
     this.book.playbackRate = this.playbackRate;
     this.book.lastPlayedAt = now;
 
-    try {
-      await updateBook(this.book.id, {
+    writes.push(
+      updateBook(this.book.id, {
         currentTrackIndex: this.currentTrackIndex,
         currentTime: this.currentTime,
         bookTime: currentBookTime,
         playbackRate: this.playbackRate,
         lastPlayedAt: now,
         completed: Boolean(this.book.completed),
-      });
+      })
+    );
+
+    try {
+      await Promise.all(writes);
     } catch {
       // Ignore transient DB write failures
     }
@@ -1061,6 +1154,7 @@ export class LectioPlayer extends EventTarget {
     if (persist && this.book) {
       await this.persistProgress(true);
     }
+    ++this._loadToken;
     this.pause();
     this.clearSleepTimer(false);
     this._pausedAt = null;

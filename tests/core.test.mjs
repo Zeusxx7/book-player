@@ -21,9 +21,16 @@ import {
 } from '../src/formats.js';
 
 import { getBookStatus, filterAndSortBooks } from '../src/views/library.js';
-import { buildLibraryBackup, parseLibraryBackup, recordListeningSeconds } from '../src/backup.js';
+import {
+  buildLibraryBackup,
+  matchBackupTrackProgress,
+  parseLibraryBackup,
+  recordListeningSeconds,
+  remapBackupBookmark,
+  sanitizeBackupSettings,
+} from '../src/backup.js';
 
-import { parseID3v2, parseMP4Metadata } from '../src/metadata.js';
+import { extractAudioMetadata, parseID3v2, parseMP4Metadata } from '../src/metadata.js';
 
 import {
   BOOKMARK_CATEGORIES,
@@ -469,3 +476,202 @@ test('getTrackProgress and computeTracksBookProgress track each audio file indep
   assert.equal(allDone.completedCount, 3);
   assert.equal(allDone.allCompleted, true);
 });
+
+test('backup restore: settings are whitelisted and validated', () => {
+  const clean = sanitizeBackupSettings({
+    theme: 'neon',
+    autoRewind: false,
+    voiceBoost: 'yes',
+    skipBackSeconds: 10,
+    skipForwardSeconds: 9999,
+    lastPlaybackRate: 9,
+    pinnedSpeeds: [1.5, 'x', 1.5, 0.1],
+    librarySort: 'evil',
+    lastOpenBookId: 'injected',
+    somethingElse: { a: 1 },
+  });
+  assert.deepEqual(clean, {
+    autoRewind: false,
+    skipBackSeconds: 10,
+    lastPlaybackRate: 4,
+    pinnedSpeeds: [0.25, 1.5],
+  });
+});
+
+test('backup round-trips per-file progress and remaps bookmarks onto re-imported tracks', () => {
+  const books = [{ id: 'old-book', title: 'Physics', trackCount: 2, totalDuration: 200 }];
+  const oldTracks = [
+    { id: 'old-t1', order: 0, fileName: '01.mp3', title: 'Ch 1', duration: 100, currentTime: 100, completed: true },
+    { id: 'old-t2', order: 1, fileName: '02.mp3', title: 'Ch 2', duration: 100, currentTime: 42, completed: false },
+  ];
+  const json = buildLibraryBackup({
+    books,
+    bookmarks: [{ id: 'bm1', bookId: 'old-book', trackId: 'old-t2', trackOrder: 1, trackTitle: 'Ch 2', time: 40, title: 'Key idea' }],
+    settings: {},
+    tracksByBook: new Map([['old-book', oldTracks]]),
+  });
+  const parsed = parseLibraryBackup(json);
+
+  // Same files re-imported: new ids, and listed in a different order
+  const newTracks = [
+    { id: 'new-t2', order: 1, fileName: '02.mp3', title: 'Ch 2', duration: 100 },
+    { id: 'new-t1', order: 0, fileName: '01.mp3', title: 'Ch 1', duration: 100 },
+  ];
+  const progress = matchBackupTrackProgress(parsed.books[0].tracks, newTracks);
+  assert.deepEqual(progress, [
+    { id: 'new-t1', currentTime: 100, completed: true },
+    { id: 'new-t2', currentTime: 42, completed: false },
+  ]);
+
+  const bm = remapBackupBookmark(parsed.bookmarks[0], 'new-book', newTracks);
+  assert.equal(bm.bookId, 'new-book');
+  assert.equal(bm.trackId, 'new-t2');
+  assert.equal(bm.trackOrder, 1);
+  assert.equal(bm.time, 40);
+});
+
+test('backup matching distinguishes duplicate basenames in nested folders and remapBookmark prefers title over stale order', () => {
+  const books = [{ id: 'b-nested', title: 'Course', trackCount: 2, totalDuration: 200 }];
+  const oldTracks = [
+    { id: 't-u1', order: 0, fileName: '01.mp3', relativePath: 'Unit 1/01.mp3', title: 'Unit 1 Intro', duration: 100, currentTime: 80, completed: false },
+    { id: 't-u2', order: 1, fileName: '01.mp3', relativePath: 'Unit 2/01.mp3', title: 'Unit 2 Intro', duration: 100, currentTime: 100, completed: true },
+  ];
+  const json = buildLibraryBackup({
+    books,
+    bookmarks: [
+      { id: 'bm-u2', bookId: 'b-nested', trackId: 't-u2', trackOrder: 1, trackTitle: 'Unit 2 Intro', time: 15, category: 'bad-category', title: 'Note' },
+    ],
+    settings: {},
+    tracksByBook: new Map([['b-nested', oldTracks]]),
+  });
+  const parsed = parseLibraryBackup(json);
+
+  // Nested tracks + duplicate track list in different array order
+  const targetTracks = [
+    { id: 'new-u1', order: 0, fileName: '01.mp3', relativePath: 'Unit 1/01.mp3', title: 'Unit 1 Intro', duration: 100 },
+    { id: 'new-u2', order: 1, fileName: '01.mp3', relativePath: 'Unit 2/01.mp3', title: 'Unit 2 Intro', duration: 100 },
+  ];
+  const progress = matchBackupTrackProgress(parsed.books[0].tracks, targetTracks);
+  assert.deepEqual(progress, [
+    { id: 'new-u1', currentTime: 80, completed: false },
+    { id: 'new-u2', currentTime: 100, completed: true },
+  ]);
+
+  // Simulate tracks reordered so Unit 2 Intro is now order 0
+  const reorderedTracks = [
+    { id: 'new-u2', order: 0, fileName: '01.mp3', relativePath: 'Unit 2/01.mp3', title: 'Unit 2 Intro', duration: 100 },
+    { id: 'new-u1', order: 1, fileName: '01.mp3', relativePath: 'Unit 1/01.mp3', title: 'Unit 1 Intro', duration: 100 },
+  ];
+  const bm = remapBackupBookmark(parsed.bookmarks[0], 'new-book', reorderedTracks);
+  assert.equal(bm.trackId, 'new-u2');
+  assert.equal(bm.trackOrder, 0);
+  assert.equal(bm.category, 'important');
+});
+
+test('extractAudioMetadata extracts metadata and chpl chapters when MP4 moov atom exceeds 16 MB', async () => {
+  const ilst = makeMp4Atom(
+    'ilst',
+    concatBytes([
+      makeIlstTextAtom('\xa9nam', 'Big M4B Book'),
+      makeIlstTextAtom('\xa9ART', 'Prof. Large'),
+      makeIlstTextAtom('\xa9alb', 'Extended Edition'),
+    ])
+  );
+  const meta = makeMp4Atom('meta', concatBytes([new Uint8Array(4), ilst]));
+
+  // Nero chpl atom (version 0: 4B FullBox + 1B reserved + 1B count, then 8B start100ns + 1B titleLen + title)
+  const chTitle = new TextEncoder().encode('Chapter One');
+  const chplPayload = new Uint8Array(6 + 9 + chTitle.length);
+  chplPayload[5] = 1; // count = 1
+  // start = 50_000_000 (5s in 100ns units) -> big-endian uint64 across bytes 6..13
+  chplPayload[10] = (50_000_000 >>> 24) & 0xff;
+  chplPayload[11] = (50_000_000 >>> 16) & 0xff;
+  chplPayload[12] = (50_000_000 >>> 8) & 0xff;
+  chplPayload[13] = 50_000_000 & 0xff;
+  chplPayload[14] = chTitle.length;
+  chplPayload.set(chTitle, 15);
+  const chpl = makeMp4Atom('chpl', chplPayload);
+  const udta = makeMp4Atom('udta', concatBytes([meta, chpl]));
+
+  const ftyp = makeMp4Atom('ftyp', new Uint8Array(8));
+  const trakSize = 17 * 1024 * 1024;
+  const moovSize = 8 + trakSize + udta.length;
+  const udtaOffset = ftyp.length + 8 + trakSize;
+  const totalSize = ftyp.length + moovSize;
+
+  const makeHeader = (size, type) => {
+    const b = new Uint8Array(8);
+    b[0] = (size >>> 24) & 0xff;
+    b[1] = (size >>> 16) & 0xff;
+    b[2] = (size >>> 8) & 0xff;
+    b[3] = size & 0xff;
+    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+    return b;
+  };
+
+  const moovHeader = makeHeader(moovSize, 'moov');
+  const trakHeader = makeHeader(trakSize, 'trak');
+
+  // Virtual sliceable file matching File interface without allocating 17 MB in RAM
+  const virtualFile = {
+    name: 'large.m4b',
+    size: totalSize,
+    slice(start = 0, end = totalSize) {
+      const s = Math.max(0, start);
+      const e = Math.min(totalSize, end);
+      const buf = new Uint8Array(Math.max(0, e - s));
+      const writeRange = (segStart, segBytes) => {
+        const overlapStart = Math.max(s, segStart);
+        const overlapEnd = Math.min(e, segStart + segBytes.length);
+        if (overlapEnd > overlapStart) {
+          buf.set(segBytes.subarray(overlapStart - segStart, overlapEnd - segStart), overlapStart - s);
+        }
+      };
+      writeRange(0, ftyp);
+      writeRange(ftyp.length, moovHeader);
+      writeRange(ftyp.length + 8, trakHeader);
+      writeRange(udtaOffset, udta);
+      return {
+        async arrayBuffer() {
+          return buf.buffer;
+        },
+      };
+    },
+  };
+
+  const extracted = await extractAudioMetadata(virtualFile);
+  assert.equal(extracted.title, 'Big M4B Book');
+  assert.equal(extracted.artist, 'Prof. Large');
+  assert.equal(extracted.album, 'Extended Edition');
+  assert.equal(extracted.chapters?.length, 1);
+  assert.equal(extracted.chapters[0].title, 'Chapter One');
+  assert.equal(extracted.chapters[0].startTime, 5);
+});
+
+test('parseImportedBookmarksJSON preserves embedded .m4b chapter suffixes and matches reordered tracks by title', () => {
+  const tracks = [
+    { id: 't-new-2', order: 0, title: 'Part 2' },
+    { id: 't-new-1', order: 1, title: 'Part 1' },
+  ];
+  const json = JSON.stringify({
+    schemaVersion: 1,
+    bookmarks: [
+      {
+        trackOrder: 0,
+        trackTitle: 'Part 1 — 1.2 Limits',
+        time: 90,
+        bookTime: 90,
+        speed: 1.5,
+        title: 'Epsilon-Delta',
+        note: 'Proof',
+        category: 'definition',
+      },
+    ],
+  });
+  const imported = parseImportedBookmarksJSON(json, 'book-1', tracks);
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].trackId, 't-new-1');
+  assert.equal(imported[0].trackOrder, 1);
+  assert.equal(imported[0].trackTitle, 'Part 1 — 1.2 Limits');
+});
+

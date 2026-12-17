@@ -119,7 +119,7 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
     });
 
     els.dropZone.classList.toggle('compact', state.books.length > 0);
-    els.libraryEmpty.classList.toggle('hidden', state.books.length > 0);
+    els.libraryToolbar?.classList.toggle('hidden', state.books.length === 0);
     els.booksGrid.innerHTML = '';
 
     if (state.books.length > 0 && filtered.length === 0) {
@@ -139,6 +139,15 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
       const bmCount = state.bookmarkCountsByBook.get(book.id) || 0;
       const isActive = player.book?.id === book.id;
       const status = getBookStatus(book);
+      const rate = book.playbackRate || 1;
+      const showSpeed = Math.abs(rate - 1) >= 0.005;
+      const count = book.trackCount || 0;
+      const chapterPosLabel = status === 'unstarted'
+        ? `${count} ${count === 1 ? 'chapter' : 'chapters'}`
+        : `Ch ${(book.currentTrackIndex || 0) + 1} of ${count || 1} · ${pct}%`;
+      const rightLabel = status === 'unstarted'
+        ? 'Not started'
+        : formatRemainingBookLabel(book);
 
       const card = document.createElement('article');
       card.className = `book-card${isActive ? ' is-active' : ''}`;
@@ -152,9 +161,8 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
             </h3>
             <p class="book-card-author">${escapeHtml(book.author || 'Unknown Author')}</p>
             <div class="book-badges">
-              <span class="meta-badge">${book.trackCount || 0} chapters</span>
               <span class="meta-badge">${formatDurationHuman(total)}</span>
-              <span class="meta-badge accent mono" data-role="speed">${formatSpeed(book.playbackRate || 1)}</span>
+              <span class="meta-badge accent mono${showSpeed ? '' : ' hidden'}" data-role="speed">${formatSpeed(rate)}</span>
               ${status === 'completed' ? '<span class="meta-badge completed">Completed ✓</span>' : ''}
               ${bmCount > 0 ? `<span class="meta-badge">★ ${bmCount}</span>` : ''}
             </div>
@@ -165,8 +173,8 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
             <div class="book-progress-fill" data-role="progress-fill" style="width: ${pct}%"></div>
           </div>
           <div class="book-progress-labels">
-            <span data-role="chapter-pos">Ch ${(book.currentTrackIndex || 0) + 1} of ${book.trackCount || 1} · ${pct}%</span>
-            <span data-role="time-pos" class="mono">${formatRemainingBookLabel(book)}</span>
+            <span data-role="chapter-pos">${chapterPosLabel}</span>
+            <span data-role="time-pos" class="mono">${rightLabel}</span>
           </div>
         </div>
         <div class="book-card-actions">
@@ -208,7 +216,11 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
             player.playbackRate || 1
           );
         }
-        if (speedEl) speedEl.textContent = formatSpeed(player.playbackRate || 1);
+        if (speedEl) {
+          const rate = player.playbackRate || 1;
+          speedEl.textContent = formatSpeed(rate);
+          speedEl.classList.toggle('hidden', Math.abs(rate - 1) < 0.005);
+        }
       } else {
         card.classList.remove('is-active');
         openBtn.textContent = book ? bookPrimaryLabel(book, false) : 'Start Listening';

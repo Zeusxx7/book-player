@@ -10,7 +10,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <!-- Opaque full-bleed icon: iOS adds its own rounded mask; transparency would show as a border -->
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="./styles/app.css" />
 </head>
 <body>
@@ -21,7 +22,6 @@
         <button id="brandBtn" class="brand" type="button" title="Lectio Library">
           <img src="./icons/icon.svg" alt="" class="brand-icon" width="32" height="32" />
           <span class="brand-name">Lectio</span>
-          <span class="brand-tag">Textbook Audio</span>
         </button>
 
         <nav class="nav-pills" aria-label="Primary">
@@ -33,9 +33,6 @@
       <div class="topbar-actions">
         <button id="installAppBtn" class="btn btn-accent btn-sm hidden" type="button">
           Install App
-        </button>
-        <button id="shortcutsBtn" class="icon-btn" type="button" title="Keyboard Shortcuts (?)" aria-label="Keyboard Shortcuts">
-          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/></svg>
         </button>
         <button id="settingsBtn" class="icon-btn" type="button" title="Preferences, Stats &amp; Backup" aria-label="Preferences and Backup">
           <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
@@ -66,13 +63,9 @@
       <section id="libraryView" class="view">
         <div id="dropZone" class="upload-hero" tabindex="0" aria-label="Upload textbook folder or audio files">
           <div class="upload-hero-inner">
-            <div class="upload-badge">
-              <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/></svg>
-              <span>Offline-First Textbook Studio</span>
-            </div>
             <h1>Drop a textbook folder or load chapters</h1>
             <p class="upload-subtitle">
-              Recursively imports nested chapter folders, sorts parts naturally, preserves your exact fractional speed, and stores everything locally in your browser.
+              Imports nested chapter folders in MP3, M4A, M4B, FLAC, OPUS, OGG, WAV &amp; AAC — stored offline in your browser.
             </p>
             <div class="upload-cta-row">
               <button id="uploadFolderBtn" class="btn btn-primary" type="button">
@@ -84,22 +77,10 @@
                 <span>Add Audio Files</span>
               </button>
             </div>
-            <div class="format-chips" aria-label="Supported audio formats">
-              <span class="chip">MP3</span>
-              <span class="chip">M4A</span>
-              <span class="chip">M4B</span>
-              <span class="chip">OGG</span>
-              <span class="chip">OPUS</span>
-              <span class="chip">FLAC</span>
-              <span class="chip">WAV</span>
-              <span class="chip">AAC</span>
-              <span class="chip">AIFF</span>
-              <span class="chip">WEBM</span>
-            </div>
           </div>
         </div>
 
-        <div class="library-toolbar">
+        <div id="libraryToolbar" class="library-toolbar hidden">
           <div class="search-box">
             <svg class="search-icon ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input id="librarySearchInput" type="search" placeholder="Search textbooks or authors…" aria-label="Search textbooks" />
@@ -118,13 +99,7 @@
               <option value="duration">Longest</option>
             </select>
             <button id="libraryStatsPill" class="storage-pill stats-pill hidden" type="button" title="View listening stats &amp; backup"></button>
-            <div id="storageInfo" class="storage-pill">Checking local storage…</div>
           </div>
-        </div>
-
-        <div id="libraryEmpty" class="empty-state hidden">
-          <h2>Your textbook shelf is empty</h2>
-          <p>Upload a folder containing your textbook chapters (<code>.m4a</code>, <code>.mp3</code>, <code>.m4b</code>, <code>.opus</code>, etc.) to start studying offline.</p>
         </div>
 
         <div id="booksGrid" class="books-grid"></div>
@@ -140,11 +115,10 @@
                 <div id="playerCoverWrap" class="player-cover-wrap"></div>
                 <div class="player-book-meta">
                   <div class="player-meta-top">
-                    <button id="backToLibraryBtn" class="link-btn" type="button">← Library</button>
                     <button id="playerChapterBadge" class="chapter-badge chapter-badge-btn" type="button" title="Jump to active chapter in list">Chapter 1 / 1</button>
+                    <p id="playerSectionName" class="player-section-name hidden"></p>
                   </div>
                   <h2 id="playerBookTitle" class="player-book-title">Textbook Title</h2>
-                  <p id="playerSectionName" class="player-section-name hidden"></p>
                   <p id="playerTrackTitle" class="player-track-title">Track Title</p>
 
                   <div class="book-progress-wrap">
@@ -207,11 +181,11 @@
                 <div class="bookmark-cta-group">
                   <button id="quickBookmarkBtn" class="btn btn-secondary btn-sm" type="button" title="Quick Bookmark (B)">
                     <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5v16.5l-6-4-6 4V4.5Z"/></svg>
-                    <span>Quick Bookmark</span>
+                    <span>Bookmark</span>
                   </button>
                   <button id="noteBookmarkBtn" class="btn btn-accent btn-sm" type="button" title="Bookmark with Note (Shift + B)">
                     <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-4.5L5 21V5a2 2 0 0 1 2-2h6"/><path d="M18 3v6"/><path d="M15 6h6"/></svg>
-                    <span>Bookmark &amp; Note</span>
+                    <span>+ Note</span>
                   </button>
                 </div>
 
@@ -241,49 +215,18 @@
 
               <!-- Compact Speed Control (full console expands below) -->
               <div class="speed-compact-row">
-                <button class="speed-step-btn" data-speed-delta="-0.05" type="button" title="Decrease 0.05×" aria-label="Decrease speed by 0.05">−0.05</button>
-                <button id="speedToggleBtn" class="speed-toggle-btn" type="button" aria-expanded="false" aria-controls="speedConsole" title="More speed options">
+                <button class="speed-step-btn compact-speed-step" data-speed-delta="-0.05" type="button" title="Decrease 0.05×" aria-label="Decrease speed by 0.05">−0.05</button>
+                <button id="speedToggleBtn" class="speed-toggle-btn" type="button" aria-expanded="false" aria-controls="speedConsole" title="Speed, audio &amp; loop options">
                   <span class="speed-toggle-label">Speed</span>
                   <span id="speedCompactReadout" class="mono speed-compact-readout">1.00×</span>
                   <svg class="ui-icon ui-icon-sm speed-toggle-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                 </button>
-                <button class="speed-step-btn" data-speed-delta="0.05" type="button" title="Increase 0.05×" aria-label="Increase speed by 0.05">+0.05</button>
-              </div>
-
-              <!-- A-B Study Loop Strip -->
-              <div class="ab-loop-row" aria-label="A-B Study Loop">
-                <button id="loopABtn" class="btn btn-secondary btn-xs mono" type="button" title="Set loop start A (R)">A</button>
-                <button id="loopBBtn" class="btn btn-secondary btn-xs mono" type="button" title="Set loop end B (R)">B</button>
-                <span id="loopRangeLabel" class="loop-range-label mono">A–B Loop Off</span>
-                <button id="loopClearBtn" class="btn btn-secondary btn-xs hidden" type="button">Clear</button>
+                <button class="speed-step-btn compact-speed-step" data-speed-delta="0.05" type="button" title="Increase 0.05×" aria-label="Increase speed by 0.05">+0.05</button>
+                <button id="activeLoopPill" class="sleep-pill loop-active-pill hidden" type="button" title="Clear A–B loop"></button>
               </div>
 
               <!-- Granular Fractional Playback Speed Console -->
               <div id="speedConsole" class="speed-console hidden">
-                <div class="speed-header">
-                  <div>
-                    <h3 class="speed-title">Precision Playback Speed</h3>
-                    <span class="speed-subtitle">0.01× granular steps · 0.25× to 4.00×</span>
-                  </div>
-                  <div class="speed-toggles-group">
-                    <label class="pitch-toggle">
-                      <input id="pitchToggleInput" class="pitch-checkbox" type="checkbox" checked />
-                      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                      <span class="pitch-label">Keep Natural Pitch</span>
-                    </label>
-                    <label class="pitch-toggle" title="Gently rewind 1–5s when resuming after a pause">
-                      <input id="autoRewindToggleInput" class="pitch-checkbox" type="checkbox" checked />
-                      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                      <span class="pitch-label">Smart Rewind</span>
-                    </label>
-                    <label class="pitch-toggle" title="Enhance vocal clarity and level quiet lectures">
-                      <input id="voiceBoostToggleInput" class="pitch-checkbox" type="checkbox" />
-                      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                      <span class="pitch-label">Voice Boost</span>
-                    </label>
-                  </div>
-                </div>
-
                 <div class="speed-stepper-row">
                   <div class="speed-stepper-group">
                     <button class="speed-step-btn" data-speed-delta="-0.10" type="button" title="Decrease 0.10× (Shift + [)">−0.10</button>
@@ -327,14 +270,6 @@
                     />
                     <span class="mono speed-bound">4.00×</span>
                   </div>
-                  <div class="speed-scale-ticks mono" aria-hidden="true">
-                    <span>0.25×</span>
-                    <span>1.0×</span>
-                    <span>1.5×</span>
-                    <span>2.0×</span>
-                    <span>3.0×</span>
-                    <span>4.0×</span>
-                  </div>
                 </div>
 
                 <div class="speed-presets-section">
@@ -342,6 +277,33 @@
                   <div class="pinned-speeds-row">
                     <button id="pinSpeedBtn" class="pin-speed-btn" type="button">+ Pin 1.00×</button>
                     <div id="pinnedSpeedsList" class="pinned-speeds-list"></div>
+                  </div>
+                </div>
+
+                <div class="speed-console-footer">
+                  <div class="speed-toggles-group">
+                    <label class="pitch-toggle">
+                      <input id="pitchToggleInput" class="pitch-checkbox" type="checkbox" checked />
+                      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                      <span class="pitch-label">Natural Pitch</span>
+                    </label>
+                    <label class="pitch-toggle" title="Gently rewind 1–5s when resuming after a pause">
+                      <input id="autoRewindToggleInput" class="pitch-checkbox" type="checkbox" checked />
+                      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                      <span class="pitch-label">Smart Rewind</span>
+                    </label>
+                    <label class="pitch-toggle" title="Enhance vocal clarity and level quiet lectures">
+                      <input id="voiceBoostToggleInput" class="pitch-checkbox" type="checkbox" />
+                      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                      <span class="pitch-label">Voice Boost</span>
+                    </label>
+                  </div>
+
+                  <div class="ab-loop-row" aria-label="A-B Study Loop">
+                    <button id="loopABtn" class="btn btn-secondary btn-xs mono" type="button" title="Set loop start A (R)">A</button>
+                    <button id="loopBBtn" class="btn btn-secondary btn-xs mono" type="button" title="Set loop end B (R)">B</button>
+                    <span id="loopRangeLabel" class="loop-range-label mono">A–B Loop Off</span>
+                    <button id="loopClearBtn" class="btn btn-secondary btn-xs hidden" type="button">Clear</button>
                   </div>
                 </div>
               </div>
@@ -369,8 +331,8 @@
                   </div>
                   <div class="panel-btn-group">
                     <button id="manageChaptersBtn" class="btn btn-secondary btn-xs" type="button" aria-pressed="false">Manage</button>
-                    <button id="appendFolderBtn" class="btn btn-secondary btn-xs" type="button">+ Folder</button>
-                    <button id="appendFilesBtn" class="btn btn-secondary btn-xs" type="button">+ Files</button>
+                    <button id="appendFolderBtn" class="btn btn-secondary btn-xs hidden" type="button">+ Folder</button>
+                    <button id="appendFilesBtn" class="btn btn-secondary btn-xs hidden" type="button">+ Files</button>
                   </div>
                 </div>
                 <div id="chaptersList" class="chapters-list"></div>
@@ -378,7 +340,7 @@
 
               <!-- Bookmarks Panel -->
               <div id="bookmarksPanel" class="tab-panel hidden" role="tabpanel" aria-labelledby="tabBookmarksBtn">
-                <div class="panel-toolbar bookmarks-toolbar">
+                <div id="bookmarksToolbar" class="panel-toolbar bookmarks-toolbar">
                   <div class="search-box search-box-sm">
                     <svg class="search-icon ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                     <input id="bookmarkSearchInput" type="search" placeholder="Search notes or timestamps…" aria-label="Search bookmarks" />
@@ -391,7 +353,7 @@
 
                 <div id="bookmarkFilterChips" class="filter-chips"></div>
 
-                <div class="bookmark-io-row">
+                <div id="bookmarkIoRow" class="bookmark-io-row">
                   <button id="copyBookmarksMdBtn" class="btn btn-secondary btn-xs" type="button">Copy Notes</button>
                   <button id="exportBookmarksMdBtn" class="btn btn-secondary btn-xs" type="button">Export .md</button>
                   <button id="exportBookmarksJsonBtn" class="btn btn-secondary btn-xs" type="button">Export .json</button>
@@ -422,9 +384,6 @@
         <button id="miniSpeedBadge" class="chip chip-btn mono" type="button" title="Adjust playback speed">1.00×</button>
         <button id="miniSkipBackBtn" class="icon-btn btn-xs" type="button" title="Back 15s" aria-label="Skip back 15 seconds">
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><text id="miniSkipBackLabel" x="12" y="15.2" text-anchor="middle" font-size="7.2" font-weight="700" fill="currentColor" stroke="none" font-family="ui-monospace, monospace">15</text></svg>
-        </button>
-        <button id="miniBookmarkBtn" class="icon-btn btn-xs" type="button" title="Quick Bookmark" aria-label="Quick Bookmark">
-          <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5v16.5l-6-4-6 4V4.5Z"/></svg>
         </button>
         <button id="miniPlayPauseBtn" class="btn btn-primary btn-sm mini-play-btn" type="button" aria-label="Play or Pause">
           <span class="icon-slot"></span>
@@ -658,12 +617,18 @@
         </section>
 
         <section class="settings-section">
-          <h4 class="settings-heading">Library Backup &amp; Restore</h4>
+          <h4 class="settings-heading">Library Backup &amp; Offline Storage</h4>
           <p class="settings-help">Export or restore textbook progress, bookmarks, study notes, and preferences as JSON (excludes audio blobs).</p>
+          <div id="storageInfo" class="storage-pill settings-storage-pill">Checking local storage…</div>
           <div class="settings-backup-actions">
             <button id="exportBackupBtn" class="btn btn-secondary btn-sm" type="button">Export Backup .json</button>
             <button id="importBackupBtn" class="btn btn-accent btn-sm" type="button">Restore Backup .json</button>
           </div>
+        </section>
+
+        <section class="settings-section settings-footer-row">
+          <span class="settings-help">Press <kbd>?</kbd> anytime for player shortcuts.</span>
+          <button id="shortcutsBtn" class="btn btn-secondary btn-xs" type="button">Keyboard Shortcuts (?)</button>
         </section>
       </div>
     </div>

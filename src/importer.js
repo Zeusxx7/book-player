@@ -13,10 +13,13 @@ import {
 import { createCoverAsset, extractAudioMetadata, probeAudioDuration } from './metadata.js';
 import {
   getBook,
+  getBookmarksForBook,
   getTracksForBook,
   putBook,
+  putBookmark,
   putTracksWithBlobs,
   updateBook,
+  updateTracksOrder,
 } from './db.js';
 
 function createId() {
@@ -191,15 +194,6 @@ export async function findDuplicateBook(entries, existingBooks, getTracksFn, boo
       normalizeBookTitleKey(book.title) === inferredTitle &&
       (book.trackCount || 0) === audioItems.length;
 
-    if (sameTitleAndCount) {
-      return {
-        book,
-        reason: 'title-and-count',
-        matchedCount: audioItems.length,
-        incomingCount: audioItems.length,
-      };
-    }
-
     if (typeof getTracksFn === 'function') {
       const tracks = await getTracksFn(book.id);
       if (tracks && tracks.length > 0) {
@@ -216,7 +210,22 @@ export async function findDuplicateBook(entries, existingBooks, getTracksFn, boo
             incomingCount: incomingSigs.size,
           };
         }
+        if (sameTitleAndCount && matchedCount === incomingSigs.size && matchedCount > 0) {
+          return {
+            book,
+            reason: 'title-and-count',
+            matchedCount,
+            incomingCount: audioItems.length,
+          };
+        }
       }
+    } else if (sameTitleAndCount) {
+      return {
+        book,
+        reason: 'title-and-count',
+        matchedCount: audioItems.length,
+        incomingCount: audioItems.length,
+      };
     }
   }
 
@@ -303,10 +312,6 @@ export async function importFiles({
   const bookId = existingBook ? existingBook.id : createId();
   const baseOrder = existingTracks.length;
 
-  let detectedBookTitle = '';
-  let detectedAuthor = '';
-  let embeddedCoverBlob = null;
-
   onProgress({
     stage: 'reading',
     current: 0,
@@ -332,20 +337,7 @@ export async function importFiles({
       fileName: file.name,
     });
 
-    if (index === 0) {
-      if (meta.album) detectedBookTitle = meta.album;
-      if (meta.artist) detectedAuthor = meta.artist;
-    } else if (!detectedAuthor && meta.artist) {
-      detectedAuthor = meta.artist;
-    }
-    if (!embeddedCoverBlob && meta.coverBlob) {
-      embeddedCoverBlob = meta.coverBlob;
-    }
-
     const { bookTitle, section } = extractFolderAndSection(relativePath, 'Textbook Audiobook');
-    if (index === 0 && !detectedBookTitle) {
-      detectedBookTitle = bookTitle;
-    }
 
     const trackId = createId();
     const ext = getExtension(file.name).replace('.', '').toUpperCase() || 'AUDIO';
@@ -374,8 +366,13 @@ export async function importFiles({
         blob: file.type === mimeType ? file : new Blob([file], { type: mimeType }),
       },
       folderBookTitle: bookTitle,
+      meta,
     };
   });
+
+  const detectedBookTitle = processed[0]?.meta?.album || processed[0]?.folderBookTitle || '';
+  const detectedAuthor = processed.find((p) => p.meta?.artist)?.meta?.artist || '';
+  const embeddedCoverBlob = processed.find((p) => p.meta?.coverBlob)?.meta?.coverBlob || null;
 
   onProgress({
     stage: 'saving',
@@ -409,11 +406,34 @@ export async function importFiles({
 
   let savedBook;
   if (existingBook) {
-    const allTracks = [...existingTracks, ...newTracks];
+    const naturalExisting = sortTextbookTracks(existingTracks);
+    const wasNaturalOrder = existingTracks.every((t, i) => naturalExisting[i]?.id === t.id);
+
+    let allTracks = [...existingTracks, ...newTracks];
+    if (wasNaturalOrder && existingTracks.length > 0) {
+      allTracks = sortTextbookTracks(allTracks).map((t, i) => ({ ...t, order: i }));
+      await updateTracksOrder(allTracks);
+
+      const orderById = new Map(allTracks.map((t, i) => [t.id, i]));
+      const existingBookmarks = await getBookmarksForBook(existingBook.id);
+      for (const bm of existingBookmarks) {
+        const nextOrder = orderById.get(bm.trackId);
+        if (nextOrder !== undefined && nextOrder !== bm.trackOrder) {
+          await putBookmark({ ...bm, trackOrder: nextOrder });
+        }
+      }
+    }
+
+    const prevActiveId = existingTracks[existingBook.currentTrackIndex || 0]?.id;
+    const nextTrackIndex = prevActiveId
+      ? Math.max(0, allTracks.findIndex((t) => t.id === prevActiveId))
+      : (existingBook.currentTrackIndex || 0);
+
     const totalDuration = allTracks.reduce((acc, t) => acc + (t.duration || 0), 0);
     savedBook = await updateBook(existingBook.id, {
       trackCount: allTracks.length,
       totalDuration,
+      currentTrackIndex: nextTrackIndex,
       coverDataUrl: coverDataUrl || existingBook.coverDataUrl,
       coverWidth: coverWidth || existingBook.coverWidth || 0,
       coverHeight: coverHeight || existingBook.coverHeight || 0,

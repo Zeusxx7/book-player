@@ -145,15 +145,26 @@ export function parseImportedBookmarksJSON(jsonString, bookId, tracks = []) {
     throw new Error('Invalid bookmark JSON format: missing bookmarks array.');
   }
 
-  const byOrder = new Map(tracks.map((t) => [t.order, t]));
-  const byTitle = new Map(tracks.map((t) => [String(t.title).toLowerCase(), t]));
+  const byOrder = new Map(tracks.map((t, i) => [t.order ?? i, t]));
+  const byTitle = new Map(tracks.map((t) => [String(t.title || '').trim().toLowerCase(), t]));
   const now = Date.now();
 
   return rawList.map((item) => {
+    const rawTitle = String(item.trackTitle || '').trim();
+    const rawTitleLower = rawTitle.toLowerCase();
     const matchedTrack =
+      (rawTitleLower ? byTitle.get(rawTitleLower) : null) ||
+      (rawTitleLower
+        ? tracks.find((t) => t.title && rawTitleLower.startsWith(`${String(t.title).trim().toLowerCase()} — `))
+        : null) ||
       byOrder.get(item.trackOrder) ||
-      byTitle.get(String(item.trackTitle || '').toLowerCase()) ||
       tracks[0];
+
+    const matchedTitleLower = String(matchedTrack?.title || '').trim().toLowerCase();
+    const trackTitle =
+      matchedTrack?.title && rawTitleLower.startsWith(`${matchedTitleLower} — `)
+        ? rawTitle
+        : (matchedTrack?.title || rawTitle || 'Chapter');
 
     const time = Math.max(0, Number(item.time) || 0);
     const category = BOOKMARK_CATEGORIES[item.category] ? item.category : 'important';
@@ -163,11 +174,11 @@ export function parseImportedBookmarksJSON(jsonString, bookId, tracks = []) {
       bookId,
       trackId: matchedTrack?.id || '',
       trackOrder: matchedTrack?.order ?? (Number(item.trackOrder) || 0),
-      trackTitle: matchedTrack?.title || item.trackTitle || 'Chapter',
+      trackTitle,
       time,
       bookTime: Number(item.bookTime) || time,
       speed: Number(item.speed) || 1.0,
-      title: String(item.title || '').trim() || `${matchedTrack?.title || 'Chapter'} · ${formatTime(time)}`,
+      title: String(item.title || '').trim() || `${trackTitle} · ${formatTime(time)}`,
       note: String(item.note || '').trim(),
       category,
       createdAt: Number(item.createdAt) || now,

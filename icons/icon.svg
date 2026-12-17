@@ -9,7 +9,8 @@
       <stop offset="100%" stop-color="#d97706" />
     </linearGradient>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)" stroke="#2b3142" stroke-width="8" />
+  <!-- Rounded tile filling the whole canvas: no transparent margin or outline ring -->
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
   <!-- Open textbook pages -->
   <path d="M108 176 C158 156, 212 162, 250 186 L250 362 C210 340, 158 336, 108 352 Z" fill="none" stroke="url(#gold)" stroke-width="18" stroke-linejoin="round" />
   <path d="M404 176 C354 156, 300 162, 262 186 L262 362 C302 340, 354 336, 404 352 Z" fill="none" stroke="url(#gold)" stroke-width="18" stroke-linejoin="round" />

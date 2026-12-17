@@ -297,6 +297,11 @@ export function createPlayerView({
         badgeEl.textContent = badge.text;
         badgeEl.classList.toggle('is-done', badge.isDone);
         badgeEl.classList.toggle('hidden', !badge.show);
+        const subEl = row.querySelector('.chapter-sub');
+        if (subEl) {
+          const hasOtherMeta = subEl.querySelectorAll('span:not([data-role="track-progress"])').length > 0;
+          subEl.classList.toggle('hidden', !badge.show && !hasOtherMeta);
+        }
       }
       const fillEl = row.querySelector('[data-role="track-bar-fill"]');
       if (fillEl) {
@@ -389,6 +394,11 @@ export function createPlayerView({
         badgeEl.textContent = badge.text;
         badgeEl.classList.toggle('is-done', badge.isDone);
         badgeEl.classList.toggle('hidden', !badge.show);
+        const subEl = activeRow.querySelector('.chapter-sub');
+        if (subEl) {
+          const hasOtherMeta = subEl.querySelectorAll('span:not([data-role="track-progress"])').length > 0;
+          subEl.classList.toggle('hidden', !badge.show && !hasOtherMeta);
+        }
       }
       const fillEl = activeRow.querySelector('[data-role="track-bar-fill"]');
       if (fillEl) {
@@ -416,9 +426,22 @@ export function createPlayerView({
   }
 
   function renderLoopControls() {
-    if (!els.loopABtn || !els.loopBBtn || !els.loopRangeLabel || !els.loopClearBtn) return;
     const hasA = player.loopA !== null;
     const hasB = player.loopB !== null;
+
+    if (els.activeLoopPill) {
+      if (hasA && hasB) {
+        els.activeLoopPill.textContent = `Loop ${formatTime(player.loopA)}→${formatTime(player.loopB)} ×`;
+        els.activeLoopPill.classList.remove('hidden');
+      } else if (hasA) {
+        els.activeLoopPill.textContent = `Loop A ${formatTime(player.loopA)}… ×`;
+        els.activeLoopPill.classList.remove('hidden');
+      } else {
+        els.activeLoopPill.classList.add('hidden');
+      }
+    }
+
+    if (!els.loopABtn || !els.loopBBtn || !els.loopRangeLabel || !els.loopClearBtn) return;
     els.loopABtn.classList.toggle('active', hasA);
     els.loopBBtn.classList.toggle('active', hasB);
     els.loopClearBtn.classList.toggle('hidden', !hasA && !hasB);
@@ -567,6 +590,7 @@ export function createPlayerView({
       const isCompleted = progress.completed;
       const badge = formatTrackProgressBadge(progress);
       const bmCount = bmPerTrack.get(track.id) || 0;
+      const showSub = badge.show || chapters.length > 0 || bmCount > 0;
       const row = document.createElement('button');
       row.type = 'button';
       row.className = `chapter-row${isActive ? ' active' : ''}${isCompleted ? ' completed' : ''}`;
@@ -575,8 +599,7 @@ export function createPlayerView({
         <span class="chapter-num">${isActive && player.isPlaying ? EQ_BARS_MARKUP : isCompleted ? ICONS.check : idx + 1}</span>
         <div class="chapter-info">
           <div class="chapter-title" title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</div>
-          <div class="chapter-sub">
-            <span class="format-tag">${escapeHtml(track.format || 'AUDIO')}</span>
+          <div class="chapter-sub${showSub ? '' : ' hidden'}">
             <span class="chapter-progress-tag mono${badge.isDone ? ' is-done' : ''}${badge.show ? '' : ' hidden'}" data-role="track-progress">${badge.text}</span>
             ${chapters.length > 0 ? `<span>${chapters.length} chapters</span>` : ''}
             ${bmCount > 0 ? `<span>★ ${bmCount}</span>` : ''}
@@ -641,23 +664,40 @@ export function createPlayerView({
   }
 
   function renderBookmarksPanel() {
-    els.bookmarksCountBadge.textContent = String(state.activeBookBookmarks.length);
+    const totalCount = state.activeBookBookmarks.length;
+    const hasBookmarks = totalCount > 0;
+    els.bookmarksCountBadge.textContent = String(totalCount);
 
+    els.bookmarksToolbar?.classList.toggle('hidden', !hasBookmarks);
+    els.copyBookmarksMdBtn.classList.toggle('hidden', !hasBookmarks);
+    els.exportBookmarksMdBtn.classList.toggle('hidden', !hasBookmarks);
+    els.exportBookmarksJsonBtn.classList.toggle('hidden', !hasBookmarks);
+
+    const presentCategories = new Set(state.activeBookBookmarks.map((bm) => bm.category || 'important'));
+    if (state.bookmarkCategory && state.bookmarkCategory !== 'all') {
+      presentCategories.add(state.bookmarkCategory);
+    }
+    const showFilterChips = hasBookmarks && (presentCategories.size > 1 || state.bookmarkCategory !== 'all');
+    els.bookmarkFilterChips.classList.toggle('hidden', !showFilterChips);
     els.bookmarkFilterChips.innerHTML = '';
-    const allChip = document.createElement('button');
-    allChip.type = 'button';
-    allChip.className = `filter-chip ${state.bookmarkCategory === 'all' ? 'active' : ''}`;
-    allChip.dataset.filterCategory = 'all';
-    allChip.textContent = 'All';
-    els.bookmarkFilterChips.appendChild(allChip);
 
-    for (const cat of Object.values(BOOKMARK_CATEGORIES)) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `filter-chip ${state.bookmarkCategory === cat.id ? 'active' : ''}`;
-      chip.dataset.filterCategory = cat.id;
-      chip.innerHTML = `<span class="cat-dot" style="background:${cat.color}"></span>${escapeHtml(cat.label)}`;
-      els.bookmarkFilterChips.appendChild(chip);
+    if (showFilterChips) {
+      const allChip = document.createElement('button');
+      allChip.type = 'button';
+      allChip.className = `filter-chip ${state.bookmarkCategory === 'all' ? 'active' : ''}`;
+      allChip.dataset.filterCategory = 'all';
+      allChip.textContent = 'All';
+      els.bookmarkFilterChips.appendChild(allChip);
+
+      for (const cat of Object.values(BOOKMARK_CATEGORIES)) {
+        if (!presentCategories.has(cat.id)) continue;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `filter-chip ${state.bookmarkCategory === cat.id ? 'active' : ''}`;
+        chip.dataset.filterCategory = cat.id;
+        chip.innerHTML = `<span class="cat-dot" style="background:${cat.color}"></span>${escapeHtml(cat.label)}`;
+        els.bookmarkFilterChips.appendChild(chip);
+      }
     }
 
     const filtered = filterBookmarks(state.activeBookBookmarks, {
@@ -743,8 +783,6 @@ export function createPlayerView({
     renderBookmarksPanel();
     updateMiniPlayer();
   }
-
-  els.miniBookmarkBtn.addEventListener('click', () => onQuickBookmark());
 
   return {
     renderPlayerAll,

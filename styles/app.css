@@ -224,17 +224,6 @@ button:focus-visible,
   letter-spacing: -0.02em;
 }
 
-.brand-tag {
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-weight: 700;
-}
-
 .nav-pills {
   display: flex;
   background: var(--bg-elevated);
@@ -437,21 +426,6 @@ button:focus-visible,
   margin: 0 auto;
 }
 
-.upload-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.73rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 4px 11px;
-  border-radius: 999px;
-  margin-bottom: 12px;
-}
-
 .upload-hero h1 {
   font-family: var(--font-serif);
   margin: 0 0 10px;
@@ -471,14 +445,6 @@ button:focus-visible,
   flex-wrap: wrap;
   justify-content: center;
   gap: 12px;
-  margin-bottom: 18px;
-}
-
-.format-chips {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
 }
 
 /* Compact hero when shelf already has books */
@@ -496,9 +462,7 @@ button:focus-visible,
   gap: 14px;
 }
 
-.upload-hero.compact .upload-badge,
-.upload-hero.compact .upload-subtitle,
-.upload-hero.compact .format-chips {
+.upload-hero.compact .upload-subtitle {
   display: none;
 }
 
@@ -916,8 +880,8 @@ select optgroup {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 8px 10px;
   margin-bottom: 6px;
 }
 
@@ -955,8 +919,8 @@ select optgroup {
 }
 
 .player-section-name {
-  margin: 0 0 2px;
-  font-size: 0.76rem;
+  margin: 0;
+  font-size: 0.74rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--accent);
@@ -1300,7 +1264,16 @@ select optgroup {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.speed-compact-row.console-open .compact-speed-step {
+  display: none;
+}
+
+.loop-active-pill {
+  padding: 5px 10px;
 }
 
 .speed-compact-row .speed-step-btn {
@@ -1350,14 +1323,25 @@ select optgroup {
   transform: rotate(180deg);
 }
 
-/* A-B Study Loop Strip */
+/* A-B Study Loop Strip & Console Footer */
+.speed-console-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
 .ab-loop-row {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 0;
 }
 
 .ab-loop-row .btn.active {
@@ -1387,30 +1371,11 @@ select optgroup {
   box-shadow: var(--inner-highlight);
 }
 
-.speed-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
 .speed-toggles-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 16px;
-}
-
-.speed-title {
-  margin: 0;
-  font-size: 0.94rem;
-}
-
-.speed-subtitle {
-  font-size: 0.75rem;
-  color: var(--text-muted);
+  gap: 10px 14px;
 }
 
 /* Toggle Switch */
@@ -1558,14 +1523,6 @@ select optgroup {
 .speed-bound {
   font-size: 0.73rem;
   color: var(--text-muted);
-}
-
-.speed-scale-ticks {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 36px 0;
-  font-size: 0.68rem;
-  color: var(--text-subtle);
 }
 
 .speed-presets-section {
@@ -1992,6 +1949,19 @@ select optgroup {
   gap: 8px;
 }
 
+.settings-storage-pill {
+  align-self: flex-start;
+  font-size: 0.76rem;
+}
+
+.settings-footer-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .chapter-num {
   font-family: var(--font-mono);
   font-size: 0.76rem;
@@ -2026,15 +1996,6 @@ select optgroup {
   margin-top: 3px;
   font-size: 0.74rem;
   color: var(--text-muted);
-}
-
-.format-tag {
-  font-family: var(--font-mono);
-  font-size: 0.67rem;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
 }
 
 .chapter-duration {
@@ -2333,6 +2294,8 @@ dialog.modal-dialog {
   padding: 0;
   margin: auto;
   max-width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   width: 100%;
   color: var(--text);
   overflow: visible;
@@ -2355,6 +2318,11 @@ dialog.modal-dialog::backdrop {
 .modal-card {
   width: 100%;
   max-width: 480px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -2626,7 +2594,6 @@ kbd {
 }
 
 @media (hover: none) and (pointer: coarse) {
-  #shortcutsBtn,
   .scrub-hover-tip,
   .volume-range {
     display: none !important;
@@ -2666,10 +2633,6 @@ kbd {
 
   .topbar-left {
     gap: 10px;
-  }
-
-  .brand-tag {
-    display: none;
   }
 
   .nav-pill {
@@ -2765,6 +2728,16 @@ kbd {
     gap: 8px;
   }
 
+  .speed-compact-row.console-open {
+    display: flex;
+    justify-content: center;
+  }
+
+  .speed-compact-row:not(.console-open) .loop-active-pill {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+
   .speed-compact-row .speed-step-btn,
   .speed-toggle-btn {
     min-height: 42px;
@@ -2810,11 +2783,6 @@ kbd {
   .speed-reset-btn {
     width: 100%;
     min-height: 38px;
-  }
-
-  .speed-scale-ticks {
-    padding: 4px 28px 0;
-    font-size: 0.64rem;
   }
 
   .speed-presets-row {

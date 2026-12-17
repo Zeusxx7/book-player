@@ -274,6 +274,72 @@ export function parseMP4Metadata(buffer) {
   return result;
 }
 
+async function readMP4BoxHeader(file, offset, endLimit) {
+  if (offset + 8 > endLimit) return null;
+  const headerSliceEnd = Math.min(endLimit, offset + 16);
+  const headerBuf = await file.slice(offset, headerSliceEnd).arrayBuffer();
+  const hBytes = new Uint8Array(headerBuf);
+  if (hBytes.length < 8) return null;
+
+  let size = readUint32BE(hBytes, 0);
+  const type = readAscii(hBytes, 4, 4);
+  let headerSize = 8;
+
+  if (size === 1) {
+    if (hBytes.length < 16) return null;
+    const hi = readUint32BE(hBytes, 8);
+    const lo = readUint32BE(hBytes, 12);
+    size = hi * 4294967296 + lo;
+    headerSize = 16;
+  } else if (size === 0) {
+    size = endLimit - offset;
+  }
+
+  if (size < headerSize || offset + size > endLimit) return null;
+  return { size, type, headerSize };
+}
+
+async function collectLargeMoovMetadataSlices(file, moovPayloadStart, moovEnd) {
+  const MAX_ATOM_READ = 32 * 1024 * 1024;
+  const chunks = [];
+  let totalBytes = 0;
+
+  let pos = moovPayloadStart;
+  while (pos + 8 <= moovEnd) {
+    const child = await readMP4BoxHeader(file, pos, moovEnd);
+    if (!child) break;
+
+    if ((child.type === 'udta' || child.type === 'meta') && child.size <= MAX_ATOM_READ) {
+      const bytes = new Uint8Array(await file.slice(pos, pos + child.size).arrayBuffer());
+      chunks.push(bytes);
+      totalBytes += bytes.length;
+    } else if (child.type === 'trak') {
+      let trakPos = pos + child.headerSize;
+      const trakEnd = pos + child.size;
+      while (trakPos + 8 <= trakEnd) {
+        const trakChild = await readMP4BoxHeader(file, trakPos, trakEnd);
+        if (!trakChild) break;
+        if ((trakChild.type === 'udta' || trakChild.type === 'meta') && trakChild.size <= MAX_ATOM_READ) {
+          const bytes = new Uint8Array(await file.slice(trakPos, trakPos + trakChild.size).arrayBuffer());
+          chunks.push(bytes);
+          totalBytes += bytes.length;
+        }
+        trakPos += trakChild.size;
+      }
+    }
+
+    pos += child.size;
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let writeOffset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, writeOffset);
+    writeOffset += chunk.length;
+  }
+  return combined;
+}
+
 async function readMP4MoovSlice(file) {
   const fileSize = file.size;
   if (fileSize <= 8 * 1024 * 1024) {
@@ -283,29 +349,19 @@ async function readMP4MoovSlice(file) {
   // Walk top-level MP4 boxes by reading just 16-byte headers via file.slice()
   let offset = 0;
   while (offset + 8 <= fileSize) {
-    const headerBuf = await file.slice(offset, offset + 16).arrayBuffer();
-    const hBytes = new Uint8Array(headerBuf);
-    let size = readUint32BE(hBytes, 0);
-    const type = readAscii(hBytes, 4, 4);
-    if (size === 1 && hBytes.length >= 16) {
-      const hi = readUint32BE(hBytes, 8);
-      const lo = readUint32BE(hBytes, 12);
-      size = hi * 4294967296 + lo;
-    } else if (size === 0) {
-      size = fileSize - offset;
-    }
-    if (size < 8) break;
+    const box = await readMP4BoxHeader(file, offset, fileSize);
+    if (!box) break;
 
-    if (type === 'moov') {
-      const boundedEnd = Math.min(fileSize, offset + Math.min(size, 12 * 1024 * 1024));
-      return new Uint8Array(await file.slice(offset, boundedEnd).arrayBuffer());
+    if (box.type === 'moov') {
+      if (box.size <= 16 * 1024 * 1024) {
+        return new Uint8Array(await file.slice(offset, offset + box.size).arrayBuffer());
+      }
+      return collectLargeMoovMetadataSlices(file, offset + box.headerSize, offset + box.size);
     }
-    offset += size;
+    offset += box.size;
   }
 
-  // Fallback: inspect last 512 KB in case moov sits at tail
-  const tailStart = Math.max(0, fileSize - 512 * 1024);
-  return new Uint8Array(await file.slice(tailStart, fileSize).arrayBuffer());
+  return new Uint8Array(0);
 }
 
 export async function extractAudioMetadata(file) {

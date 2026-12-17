@@ -71,8 +71,24 @@ export function initModals({
     closeDialog(els.importModal);
   }
 
+  function getModalBookmarkTrack() {
+    return editingBookmark
+      ? player.tracks.find((t) => t.id === editingBookmark.trackId)
+      : player.getCurrentTrack();
+  }
+
   function renderBookmarkModalMeta() {
     els.bmTimeReadout.textContent = formatTime(modalBookmarkTime);
+    const bmTrack = getModalBookmarkTrack();
+    if (bmTrack) {
+      const hasEmbedded = player.getEmbeddedChapters(bmTrack).length > 0;
+      if (!editingBookmark || hasEmbedded) {
+        const embeddedCh = player.getCurrentEmbeddedChapter(modalBookmarkTime, bmTrack);
+        els.bmTrackLabel.textContent = embeddedCh ? `${bmTrack.title} — ${embeddedCh.title}` : bmTrack.title;
+      } else {
+        els.bmTrackLabel.textContent = editingBookmark.trackTitle;
+      }
+    }
     els.bmCategoryPills.innerHTML = '';
     for (const cat of Object.values(BOOKMARK_CATEGORIES)) {
       const pill = document.createElement('button');
@@ -96,6 +112,9 @@ export function initModals({
     if (!player.book || !track) return;
 
     editingBookmark = existingBookmark;
+    const isDifferentTrack = Boolean(existingBookmark && existingBookmark.trackId !== track.id);
+    els.bmUseCurrentBtn.classList.toggle('hidden', isDifferentTrack);
+
     if (existingBookmark) {
       els.bookmarkModalTitle.textContent = 'Edit Study Bookmark';
       modalBookmarkTime = existingBookmark.time;
@@ -107,7 +126,7 @@ export function initModals({
       els.bookmarkModalTitle.textContent = 'Add Study Bookmark';
       modalBookmarkTime = player.currentTime;
       modalBookmarkCategory = 'important';
-      const embeddedCh = player.getCurrentEmbeddedChapter();
+      const embeddedCh = player.getCurrentEmbeddedChapter(modalBookmarkTime, track);
       els.bmTrackLabel.textContent = embeddedCh ? `${track.title} — ${embeddedCh.title}` : track.title;
       els.bmTitleInput.value = '';
       els.bmNoteInput.value = '';
@@ -130,15 +149,16 @@ export function initModals({
   });
   els.bmNudgeFwdBtn.addEventListener('click', () => {
     // Clamp to the bookmark's own track, which may not be the one playing
-    const bmTrack = editingBookmark
-      ? player.tracks.find((t) => t.id === editingBookmark.trackId)
-      : player.getCurrentTrack();
+    const bmTrack = getModalBookmarkTrack();
     const isCurrent = bmTrack && bmTrack === player.getCurrentTrack();
     const max = (isCurrent ? player.duration : 0) || bmTrack?.duration || Infinity;
     modalBookmarkTime = Math.min(max, modalBookmarkTime + 5);
     renderBookmarkModalMeta();
   });
   els.bmUseCurrentBtn.addEventListener('click', () => {
+    if (editingBookmark && editingBookmark.trackId !== player.getCurrentTrack()?.id) {
+      return;
+    }
     modalBookmarkTime = player.currentTime || 0;
     renderBookmarkModalMeta();
   });
