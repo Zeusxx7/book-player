@@ -212,9 +212,17 @@ export async function updateTracksOrder(tracks) {
   const db = await openDB();
   const tx = db.transaction('tracks', 'readwrite');
   const store = tx.objectStore('tracks');
-  for (let i = 0; i < tracks.length; i++) {
-    store.put({ ...tracks[i], order: i });
-  }
+  // Change only `order` on the stored record. Writing back the caller's copy
+  // would overwrite progress saved since it was read (e.g. while a long import
+  // ran) and could re-create a track deleted in the meantime.
+  tracks.forEach((track, i) => {
+    const req = store.get(track.id);
+    req.onsuccess = () => {
+      if (req.result && req.result.order !== i) {
+        store.put({ ...req.result, order: i });
+      }
+    };
+  });
   await txDone(tx);
 }
 

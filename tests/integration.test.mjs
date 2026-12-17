@@ -752,3 +752,79 @@ test('switching or unloading books resets Sleep Timer UI and cancels in-flight l
   assert.equal(player.book, null);
   assert.equal(player.isPlaying, false);
 });
+
+test('a chapter whose audio is missing unloads the previous file instead of playing it', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const tracks = [
+    { id: 'mis-1', bookId: 'mis-book', order: 0, title: 'Ch 1', fileName: '01.mp3', mimeType: 'audio/mpeg', duration: 100 },
+    { id: 'mis-2', bookId: 'mis-book', order: 1, title: 'Ch 2', fileName: '02.mp3', mimeType: 'audio/mpeg', duration: 100 },
+  ];
+  await db.putBook({ id: 'mis-book', title: 'Missing', trackCount: 2, totalDuration: 200 });
+  // Only chapter 1 has audio stored
+  await db.putTracksWithBlobs(tracks, [{ trackId: 'mis-1', bookId: 'mis-book', blob: new Blob(['x']) }]);
+
+  const player = new LectioPlayer();
+  const errors = [];
+  player.addEventListener('error', (e) => errors.push(e.detail.message));
+  await player.openBook(await db.getBook('mis-book'), await db.getTracksForBook('mis-book'), { trackIndex: 0, startTime: 0 });
+  await tick(15);
+  assert.ok(player.audio.src);
+
+  await player.loadTrack(1, 0, false);
+  await tick(15);
+  assert.equal(player.currentTrackIndex, 1);
+  assert.equal(player.audio.src, '', 'chapter 1 audio must not stay loaded under chapter 2');
+  assert.equal(errors.length, 1);
+
+  await player.play();
+  assert.equal(player.isPlaying, false);
+  await player.unloadBook({ persist: false });
+});
+
+test('the interim timeupdate at 0 while a new file loads does not clobber the resume position', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const tracks = [
+    { id: 'rs-1', bookId: 'rs-book', order: 0, title: 'Ch 1', fileName: '01.mp3', mimeType: 'audio/mpeg', duration: 100, currentTime: 40 },
+  ];
+  await db.putBook({ id: 'rs-book', title: 'Resume', trackCount: 1, totalDuration: 100, currentTrackIndex: 0, currentTime: 40 });
+  await db.putTracksWithBlobs(tracks, [{ trackId: 'rs-1', bookId: 'rs-book', blob: new Blob(['x']) }]);
+
+  const player = new LectioPlayer();
+  player.audio.duration = 100;
+  const loading = player.openBook(await db.getBook('rs-book'), await db.getTracksForBook('rs-book'));
+  // Browsers fire timeupdate at 0 when load() resets the element, before loadedmetadata
+  player.audio._emitTimeUpdate(0);
+  assert.equal(player.currentTime, 40);
+  assert.equal(player.tracks[0].currentTime, 40);
+  await loading;
+  await tick(15);
+  assert.equal(player.currentTime, 40);
+  await player.unloadBook({ persist: false });
+});
+
+test('updateTracksOrder changes only order: it keeps newer progress and never re-creates deleted tracks', async () => {
+  mocks.fakeIndexedDB._reset();
+  db.closeDB();
+
+  const tracks = [
+    { id: 'ord-1', bookId: 'ord-book', order: 0, title: 'A', currentTime: 0, completed: false },
+    { id: 'ord-2', bookId: 'ord-book', order: 1, title: 'B', currentTime: 0, completed: false },
+    { id: 'ord-3', bookId: 'ord-book', order: 2, title: 'C', currentTime: 0, completed: false },
+  ];
+  await db.putTracksWithBlobs(tracks, []);
+  const staleCopy = await db.getTracksForBook('ord-book');
+
+  // Progress is saved and a track deleted after the copy was read
+  await db.updateTrack('ord-2', { currentTime: 55, completed: true });
+  await db.deleteTrack('ord-3');
+
+  await db.updateTracksOrder([staleCopy[1], staleCopy[0], staleCopy[2]]);
+  const after = await db.getTracksForBook('ord-book');
+  assert.deepEqual(after.map((t) => t.id), ['ord-2', 'ord-1']);
+  assert.equal(after[0].currentTime, 55);
+  assert.equal(after[0].completed, true);
+});

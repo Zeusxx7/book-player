@@ -364,6 +364,11 @@ test('getBookStatus and filterAndSortBooks classify, filter, and sort textbooks'
   assert.equal(getBookStatus(unstarted), 'unstarted');
   assert.equal(getBookStatus(inProgress), 'in-progress');
   assert.equal(getBookStatus(completed), 'completed');
+  // A long book at a rounded 99% still has minutes left; it is not finished
+  // (Listen Again on a "completed" book resets all progress)
+  const nearlyDone = { totalDuration: 20 * 3600, bookTime: 20 * 3600 * 0.986, currentTime: 10 };
+  assert.equal(getBookStatus(nearlyDone), 'in-progress');
+  assert.equal(getBookStatus({ totalDuration: 1000, bookTime: 997, currentTime: 10 }), 'completed');
 
   const all = [unstarted, inProgress, completed];
   assert.deepEqual(

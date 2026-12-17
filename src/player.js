@@ -204,6 +204,9 @@ export class LectioPlayer extends EventTarget {
     });
 
     this.audio.addEventListener('timeupdate', () => {
+      // Loading a new file resets the element to 0 and fires timeupdate before
+      // loadedmetadata applies the resume position; ignore that interim 0
+      if (this._pendingSeekTime !== null) return;
       this.currentTime = this.audio.currentTime || 0;
       if (Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
         this.duration = this.audio.duration;
@@ -551,7 +554,14 @@ export class LectioPlayer extends EventTarget {
     if (token !== this._loadToken) return;
 
     if (!rawBlob) {
+      // Unload the previous file, or Play would play it under this chapter's name
+      // and save its position onto this chapter
+      this._revokeObjectUrl();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+      this._pendingSeekTime = null;
       this._emit('error', { message: `Audio file for "${track.title}" could not be found in storage.` });
+      this._emitStateChange('track');
       return;
     }
 
@@ -662,6 +672,8 @@ export class LectioPlayer extends EventTarget {
     const target = maxDur > 0 ? Math.max(0, Math.min(seconds, maxDur)) : Math.max(0, seconds);
     this.audio.currentTime = target;
     this.currentTime = target;
+    // A seek before metadata loads must not be overridden by the resume position
+    if (this._pendingSeekTime !== null) this._pendingSeekTime = target;
 
     const activeTrack = this.getCurrentTrack();
     if (activeTrack) {

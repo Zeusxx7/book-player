@@ -15,7 +15,11 @@ export function computeBookProgressPct(book) {
 
 export function getBookStatus(book) {
   if (!book) return 'unstarted';
-  if (Boolean(book.completed) || ((book.totalDuration || 0) > 0 && computeBookProgressPct(book) >= 99)) {
+  // "Completed" makes Listen Again reset all progress, so it must mean finished:
+  // the completed flag, or within a few seconds of the end (not a rounded 99%,
+  // which on a 20-hour book still leaves ~15 minutes unheard)
+  const total = book.totalDuration || 0;
+  if (Boolean(book.completed) || (total > 0 && Number.isFinite(book.bookTime) && total - book.bookTime <= 5)) {
     return 'completed';
   }
   if ((book.bookTime || 0) > 5 || (book.currentTime || 0) > 5) {

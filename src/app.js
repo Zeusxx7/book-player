@@ -495,7 +495,11 @@ async function handleImportBackup(file) {
       player.setVoiceBoost(settings.voiceBoost);
     }
     if (settings.skipBackSeconds || settings.skipForwardSeconds) {
-      player.setSkipIntervals(settings.skipBackSeconds || 15, settings.skipForwardSeconds || 30);
+      // A backup may carry only one of the two; keep the current value for the other
+      player.setSkipIntervals(
+        settings.skipBackSeconds || player.skipBackSeconds,
+        settings.skipForwardSeconds || player.skipForwardSeconds
+      );
     }
     if (typeof settings.librarySort === 'string') {
       state.librarySort = settings.librarySort;
@@ -648,11 +652,12 @@ async function openBookInPlayer(bookId, autoplay = false) {
         bookTime: 0,
         completed: false,
       };
-      player.book = resetBook;
-      player.tracks = resetTracks.length > 0
+      const freshTracks = resetTracks.length > 0
         ? resetTracks
         : player.tracks.map((t) => ({ ...t, currentTime: 0, completed: false }));
-      await player.loadTrack(0, 0, true);
+      // openBook (not loadTrack) so the finished chapter's old end position is
+      // not written back over the reset
+      await player.openBook(resetBook, freshTracks, { autoplay: true, trackIndex: 0, startTime: 0 });
       syncActiveBookIntoState();
     } else if (autoplay && !player.isPlaying) {
       await player.play();
@@ -1272,16 +1277,26 @@ function wireEvents() {
     if (!file || !player.book) return;
     try {
       const text = await file.text();
-      const imported = parseImportedBookmarksJSON(text, player.book.id, player.tracks);
-      for (const bm of imported) {
+      const parsed = parseImportedBookmarksJSON(text, player.book.id, player.tracks);
+      // Importing the same file twice must not duplicate every bookmark
+      const keyOf = (bm) => `${bm.trackId}::${Math.round(bm.time || 0)}::${bm.title}`;
+      const existingKeys = new Set(state.activeBookBookmarks.map(keyOf));
+      const imported = [];
+      for (const bm of parsed) {
+        const key = keyOf(bm);
+        if (existingKeys.has(key)) continue;
+        existingKeys.add(key);
         await putBookmark(bm);
         state.activeBookBookmarks.push(bm);
+        imported.push(bm);
       }
       playerView.renderScrubMarkers();
       playerView.renderChaptersList();
       playerView.renderBookmarksPanel();
       refreshLibrary();
-      notify(`Imported ${imported.length} bookmark${imported.length === 1 ? '' : 's'}`);
+      const skipped = parsed.length - imported.length;
+      const skippedNote = skipped > 0 ? ` (${skipped} already present)` : '';
+      notify(`Imported ${imported.length} bookmark${imported.length === 1 ? '' : 's'}${skippedNote}`);
     } catch (err) {
       notify(`Bookmark import failed: ${err?.message || 'Invalid JSON'}`, { isError: true });
     }
