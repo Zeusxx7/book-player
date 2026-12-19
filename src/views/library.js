@@ -59,6 +59,25 @@ export function filterAndSortBooks(books, { query = '', filter = 'all', sort = '
 }
 
 export function createLibraryView({ els, state, player, onOpenBook, onEditBook, onDeleteBook }) {
+  function closeCardMenus() {
+    for (const menu of els.booksGrid.querySelectorAll('.card-menu-popover:not(.hidden)')) {
+      menu.classList.add('hidden');
+      menu.closest('.card-menu-wrap')?.querySelector('[data-action="menu"]')?.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.card-menu-wrap')) {
+      closeCardMenus();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeCardMenus();
+    }
+  });
+
   els.booksGrid.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
@@ -68,6 +87,19 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
     if (!book) return;
 
     const action = btn.dataset.action;
+    if (action === 'menu') {
+      const wrap = btn.closest('.card-menu-wrap');
+      const popover = wrap?.querySelector('.card-menu-popover');
+      const willOpen = popover?.classList.contains('hidden');
+      closeCardMenus();
+      if (willOpen && popover) {
+        popover.classList.remove('hidden');
+        btn.setAttribute('aria-expanded', 'true');
+      }
+      return;
+    }
+
+    closeCardMenus();
     if (action === 'open') onOpenBook(book.id, true);
     else if (action === 'edit') onEditBook(book);
     else if (action === 'delete') onDeleteBook(book);
@@ -185,8 +217,13 @@ export function createLibraryView({ els, state, player, onOpenBook, onEditBook, 
           <button class="btn btn-primary btn-sm btn-resume" data-action="open" type="button">
             ${bookPrimaryLabel(book, isActive)}
           </button>
-          <button class="icon-btn" data-action="edit" type="button" title="Edit Title/Author/Cover" aria-label="Edit Textbook Details">${ICONS.edit}</button>
-          <button class="icon-btn icon-btn-danger" data-action="delete" type="button" title="Delete Textbook" aria-label="Delete Textbook">${ICONS.trash}</button>
+          <div class="card-menu-wrap">
+            <button class="icon-btn card-menu-btn" data-action="menu" type="button" title="More actions" aria-label="More options for ${escapeHtml(book.title)}" aria-haspopup="menu" aria-expanded="false">⋯</button>
+            <div class="card-menu-popover hidden" role="menu">
+              <button class="card-menu-item" data-action="edit" type="button" role="menuitem">${ICONS.edit}<span>Edit details</span></button>
+              <button class="card-menu-item is-danger" data-action="delete" type="button" role="menuitem">${ICONS.trash}<span>Delete textbook</span></button>
+            </div>
+          </div>
         </div>
       `;
       els.booksGrid.appendChild(card);

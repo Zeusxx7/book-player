@@ -140,7 +140,9 @@ const els = {
 
   quickBookmarkBtn: document.getElementById('quickBookmarkBtn'),
   noteBookmarkBtn: document.getElementById('noteBookmarkBtn'),
-  sleepTimerSelect: document.getElementById('sleepTimerSelect'),
+  sleepTimerBtn: document.getElementById('sleepTimerBtn'),
+  sleepTimerLabel: document.getElementById('sleepTimerLabel'),
+  sleepTimerPopover: document.getElementById('sleepTimerPopover'),
   sleepCountdownPill: document.getElementById('sleepCountdownPill'),
   muteBtn: document.getElementById('muteBtn'),
   volumeRange: document.getElementById('volumeRange'),
@@ -160,6 +162,7 @@ const els = {
   speedExactInput: document.getElementById('speedExactInput'),
   resetSpeedBtn: document.getElementById('resetSpeedBtn'),
   speedSlider: document.getElementById('speedSlider'),
+  speedImpactLabel: document.getElementById('speedImpactLabel'),
   speedPresetsRow: document.getElementById('speedPresetsRow'),
   pinSpeedBtn: document.getElementById('pinSpeedBtn'),
   pinnedSpeedsList: document.getElementById('pinnedSpeedsList'),
@@ -175,6 +178,7 @@ const els = {
   appendFolderBtn: document.getElementById('appendFolderBtn'),
   appendFilesBtn: document.getElementById('appendFilesBtn'),
   chaptersList: document.getElementById('chaptersList'),
+  jumpToCurrentBtn: document.getElementById('jumpToCurrentBtn'),
 
   bookmarksToolbar: document.getElementById('bookmarksToolbar'),
   bookmarkSearchInput: document.getElementById('bookmarkSearchInput'),
@@ -286,6 +290,9 @@ function switchView(view) {
   if (isLibrary) {
     syncActiveBookIntoState();
     libraryView?.renderBooksGrid();
+    playerView?.clearAmbientColor();
+  } else if (player.book) {
+    playerView?.applyAmbientColor(player.book);
   }
   els.libraryView.classList.toggle('hidden', !isLibrary);
   els.playerView.classList.toggle('hidden', isLibrary);
@@ -293,6 +300,9 @@ function switchView(view) {
   els.navPlayerBtn.classList.toggle('active', !isLibrary);
   els.navPlayerBtn.disabled = !player.book;
   playerView.updateMiniPlayer();
+  if (!isLibrary) {
+    requestAnimationFrame(() => playerView?.updateJumpToCurrentVisibility());
+  }
 }
 
 function switchPanelTab(tab, { focus = false } = {}) {
@@ -371,6 +381,32 @@ async function handleManageTrack(action, idx) {
   const tracks = player.tracks;
   const track = tracks[idx];
   if (!track) return;
+
+  if (action === 'toggle-complete') {
+    const nextCompleted = !Boolean(track.completed);
+    const nextTime = nextCompleted ? (track.duration || track.currentTime || 0) : 0;
+    track.completed = nextCompleted;
+    track.currentTime = nextTime;
+    if (idx === player.currentTrackIndex && !nextCompleted) {
+      player.currentTime = 0;
+      if (player.audio.src) {
+        player.audio.currentTime = 0;
+      }
+    }
+    await updateTrack(track.id, { currentTime: nextTime, completed: nextCompleted });
+    const bp = player.getBookProgress();
+    player.book.bookTime = bp.currentBookTime;
+    player.book.completed = bp.allCompleted;
+    await updateBook(player.book.id, {
+      bookTime: bp.currentBookTime,
+      completed: bp.allCompleted,
+    });
+    syncActiveBookIntoState();
+    playerView.renderPlayerAll();
+    libraryView.updateActiveBookStatus();
+    notify(nextCompleted ? `Marked "${track.title}" completed` : `Reset "${track.title}" to unplayed`);
+    return;
+  }
 
   if (action === 'up' || action === 'down') {
     const swapIdx = action === 'up' ? idx - 1 : idx + 1;
@@ -1115,9 +1151,57 @@ function wireEvents() {
     switchView('player');
   });
 
-  // Sleep & Volume
-  els.sleepTimerSelect.addEventListener('change', (e) => {
-    player.setSleepTimer(e.target.value);
+  // Sleep & Volume (quick-chip popover)
+  let selectedSleepOption = 'off';
+  const sleepOptionLabels = {
+    off: 'Sleep',
+    '5': '5m',
+    '15': '15m',
+    '30': '30m',
+    '45': '45m',
+    '60': '60m',
+    'end-of-chapter': 'Ch End',
+  };
+  const closeSleepPopover = () => {
+    els.sleepTimerPopover?.classList.add('hidden');
+    els.sleepTimerBtn?.setAttribute('aria-expanded', 'false');
+  };
+  const syncSleepChips = (optionVal = 'off') => {
+    selectedSleepOption = optionVal;
+    const isActive = optionVal !== 'off';
+    if (els.sleepTimerLabel) {
+      els.sleepTimerLabel.textContent = sleepOptionLabels[optionVal] || 'Sleep';
+    }
+    els.sleepTimerBtn?.classList.toggle('is-active', isActive);
+    for (const chip of els.sleepTimerPopover?.querySelectorAll('[data-sleep-option]') || []) {
+      const match = chip.dataset.sleepOption === optionVal;
+      chip.classList.toggle('active', match);
+      chip.setAttribute('aria-checked', String(match));
+    }
+  };
+  els.sleepTimerBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const willOpen = els.sleepTimerPopover?.classList.contains('hidden');
+    els.sleepTimerPopover?.classList.toggle('hidden', !willOpen);
+    els.sleepTimerBtn?.setAttribute('aria-expanded', String(Boolean(willOpen)));
+  });
+  els.sleepTimerPopover?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-sleep-option]');
+    if (!chip) return;
+    const opt = chip.dataset.sleepOption;
+    syncSleepChips(opt);
+    player.setSleepTimer(opt);
+    closeSleepPopover();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.sleep-popover-wrap')) {
+      closeSleepPopover();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeSleepPopover();
+    }
   });
   els.sleepCountdownPill.addEventListener('click', () => {
     if (player.extendSleepTimer(5)) {
@@ -1320,7 +1404,7 @@ function wireEvents() {
     } else if (reason === 'loop') {
       playerView.renderLoopControls();
       playerView.renderScrubMarkers();
-    } else if (reason === 'playstate' || reason === 'volume' || reason === 'pitch' || reason === 'autorewind' || reason === 'voiceboost' || reason === 'settings' || reason === 'sleep') {
+    } else if (reason === 'loading' || reason === 'playstate' || reason === 'volume' || reason === 'pitch' || reason === 'autorewind' || reason === 'voiceboost' || reason === 'settings' || reason === 'sleep') {
       playerView.renderTransportState();
       playerView.updateMiniPlayer();
       libraryView.updateActiveBookStatus();
@@ -1351,21 +1435,23 @@ function wireEvents() {
 
   player.addEventListener('sleeptimer', ({ detail }) => {
     if (detail.triggered) {
-      els.sleepTimerSelect.value = 'off';
+      syncSleepChips('off');
       els.sleepCountdownPill.classList.add('hidden');
       notify('Sleep timer paused playback');
       return;
     }
     if (detail.mode === 'timer' && detail.remainingMs > 0) {
+      syncSleepChips(selectedSleepOption === 'off' ? '15' : selectedSleepOption);
       els.sleepCountdownPill.disabled = false;
       els.sleepCountdownPill.textContent = `${formatTime(Math.ceil(detail.remainingMs / 1000))} +5`;
       els.sleepCountdownPill.classList.remove('hidden');
     } else if (detail.mode === 'end-of-chapter') {
+      syncSleepChips('end-of-chapter');
       els.sleepCountdownPill.textContent = 'Ch End';
       els.sleepCountdownPill.classList.remove('hidden');
       els.sleepCountdownPill.disabled = true; // +5 min only applies to a running timer
     } else {
-      els.sleepTimerSelect.value = 'off';
+      syncSleepChips('off');
       els.sleepCountdownPill.classList.add('hidden');
     }
   });

@@ -36,6 +36,7 @@ export class LectioPlayer extends EventTarget {
     this.currentTime = 0;
     this.duration = 0;
     this.isPlaying = false;
+    this.isLoading = false;
     this.playbackRate = DEFAULT_SPEED;
     this.preservesPitch = true;
     this.autoRewind = true;
@@ -442,6 +443,7 @@ export class LectioPlayer extends EventTarget {
       currentTime: this.currentTime,
       duration: this.duration,
       isPlaying: this.isPlaying,
+      isLoading: this.isLoading,
       playbackRate: this.playbackRate,
       preservesPitch: this.preservesPitch,
       autoRewind: this.autoRewind,
@@ -549,6 +551,8 @@ export class LectioPlayer extends EventTarget {
     this._loadedTrackId = track.id;
     this._pendingSeekTime = this.currentTime;
     this._lastEmbeddedChapterIndex = -1;
+    this.isLoading = true;
+    this._emitStateChange('loading');
 
     const rawBlob = await getAudioBlob(track.id);
     if (token !== this._loadToken) return;
@@ -556,6 +560,7 @@ export class LectioPlayer extends EventTarget {
     if (!rawBlob) {
       // Unload the previous file, or Play would play it under this chapter's name
       // and save its position onto this chapter
+      this.isLoading = false;
       this._revokeObjectUrl();
       this.audio.removeAttribute('src');
       this.audio.load();
@@ -582,6 +587,7 @@ export class LectioPlayer extends EventTarget {
     this._updateMediaMetadata();
     await this.persistProgress(true);
     if (token !== this._loadToken) return;
+    this.isLoading = false;
     this._emit('trackchange', this.getState());
     this._emitStateChange('track');
 
@@ -1179,6 +1185,7 @@ export class LectioPlayer extends EventTarget {
     this.currentTrackIndex = 0;
     this.currentTime = 0;
     this.duration = 0;
+    this.isLoading = false;
     this._loadedTrackId = null;
     this._lastEmbeddedChapterIndex = -1;
     this._emitStateChange('unload');

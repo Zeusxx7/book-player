@@ -199,6 +199,34 @@ export function stepSpeed(current, delta) {
   return clampSpeed((curThousandths + deltaThousandths) / 1000);
 }
 
+// Piecewise slider scale (0–100) giving 0.75×–2.25× 60% of the track width,
+// placing 1.00× cleanly at 25%.
+export function speedToSliderPos(rate) {
+  const r = clampSpeed(rate);
+  if (r <= 0.75) {
+    return ((r - MIN_SPEED) / (0.75 - MIN_SPEED)) * 15;
+  }
+  if (r <= 2.25) {
+    return 15 + ((r - 0.75) / (2.25 - 0.75)) * 60;
+  }
+  return 75 + ((r - 2.25) / (MAX_SPEED - 2.25)) * 25;
+}
+
+export function sliderPosToSpeed(pos) {
+  const p = Math.max(0, Math.min(100, Number(pos) || 0));
+  let raw;
+  if (p <= 15) {
+    raw = MIN_SPEED + (p / 15) * (0.75 - MIN_SPEED);
+  } else if (p <= 75) {
+    raw = 0.75 + ((p - 15) / 60) * (2.25 - 0.75);
+  } else {
+    raw = 2.25 + ((p - 75) / 25) * (MAX_SPEED - 2.25);
+  }
+  // Snap gently within 0.015 of 1.00× and round dragged values to 0.01× steps
+  if (Math.abs(raw - 1.0) < 0.015) return 1.0;
+  return clampSpeed(Math.round(raw * 100) / 100);
+}
+
 export function formatSpeed(rate) {
   const safe = clampSpeed(rate);
   const thousandths = Math.round(safe * 1000);

@@ -5,15 +5,15 @@ import {
   formatSpeed,
   formatTime,
   getTrackProgress,
-  MAX_SPEED,
-  MIN_SPEED,
+  sliderPosToSpeed,
+  speedToSliderPos,
 } from '../formats.js';
 import {
   BOOKMARK_CATEGORIES,
   filterBookmarks,
   sortBookmarks,
 } from '../bookmarks.js';
-import { bookCoverMarkup, EQ_BARS_MARKUP, escapeHtml, ICONS } from '../ui-utils.js';
+import { bookCoverMarkup, EQ_BARS_MARKUP, escapeHtml, extractBookAmbientColor, ICONS } from '../ui-utils.js';
 
 const PRESET_SPEEDS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -48,8 +48,37 @@ export function createPlayerView({
 }) {
   let lastPlayerCoverKey = '';
   let lastMiniCoverKey = '';
+  let lastAmbientKey = '';
   let isScrubbing = false;
   let lastScrolledChapterKey = '';
+  const collapsedSections = new Set();
+
+  function sectionKey(sectionName) {
+    return `${player.book?.id || ''}:${sectionName}`;
+  }
+
+  function updateJumpToCurrentVisibility() {
+    if (!els.jumpToCurrentBtn) return;
+    const list = els.chaptersList;
+    if (!player.book || list.offsetParent === null) {
+      els.jumpToCurrentBtn.classList.add('hidden');
+      return;
+    }
+    const activeTrack = player.getCurrentTrack();
+    if (activeTrack?.section && collapsedSections.has(sectionKey(activeTrack.section))) {
+      els.jumpToCurrentBtn.classList.remove('hidden');
+      return;
+    }
+    const active = list.querySelector('.subchapter-row.active') || list.querySelector('.chapter-row.active');
+    if (!active) {
+      els.jumpToCurrentBtn.classList.add('hidden');
+      return;
+    }
+    const listRect = list.getBoundingClientRect();
+    const rowRect = active.getBoundingClientRect();
+    const outOfView = rowRect.top < listRect.top - 4 || rowRect.bottom > listRect.bottom + 4;
+    els.jumpToCurrentBtn.classList.toggle('hidden', !outOfView);
+  }
 
   // Render static preset speed buttons once
   els.speedPresetsRow.innerHTML = '';
@@ -111,7 +140,29 @@ export function createPlayerView({
     els.scrubHoverTip?.classList.add('hidden');
   });
 
+  els.chaptersList.addEventListener('scroll', () => {
+    updateJumpToCurrentVisibility();
+  }, { passive: true });
+
+  els.jumpToCurrentBtn?.addEventListener('click', () => {
+    const activeTrack = player.getCurrentTrack();
+    if (activeTrack?.section && collapsedSections.delete(sectionKey(activeTrack.section))) {
+      renderChaptersList();
+    }
+    scrollActiveChapterIntoView({ force: true });
+    updateJumpToCurrentVisibility();
+  });
+
   els.chaptersList.addEventListener('click', (e) => {
+    const sectionBtn = e.target.closest('[data-toggle-section]');
+    if (sectionBtn) {
+      const key = sectionKey(sectionBtn.dataset.toggleSection);
+      if (collapsedSections.has(key)) collapsedSections.delete(key);
+      else collapsedSections.add(key);
+      renderChaptersList();
+      return;
+    }
+
     const manageBtn = e.target.closest('[data-track-action]');
     if (manageBtn) {
       const idx = Number(manageBtn.dataset.trackIdx);
@@ -197,11 +248,30 @@ export function createPlayerView({
   });
 
   els.speedSlider.addEventListener('input', (e) => {
-    player.setSpeed(Number(e.target.value), { persist: false });
+    player.setSpeed(sliderPosToSpeed(Number(e.target.value)), { persist: false });
   });
   els.speedSlider.addEventListener('change', () => {
     player.persistSpeed();
   });
+
+  function applyAmbientColor(book) {
+    if (!book || typeof document === 'undefined') return;
+    const key = `${book.id}:${book.coverDataUrl ? book.coverDataUrl.length : book.title}`;
+    if (key === lastAmbientKey) return;
+    lastAmbientKey = key;
+    extractBookAmbientColor(book).then((color) => {
+      if (color && lastAmbientKey === key && player.book?.id === book.id && state.view === 'player') {
+        document.documentElement.style.setProperty('--book-ambient', color);
+      }
+    });
+  }
+
+  function clearAmbientColor() {
+    lastAmbientKey = '';
+    if (typeof document !== 'undefined') {
+      document.documentElement.style.removeProperty('--book-ambient');
+    }
+  }
 
   function renderBookHeader() {
     const s = player.getState();
@@ -211,6 +281,9 @@ export function createPlayerView({
     if (coverKey !== lastPlayerCoverKey) {
       lastPlayerCoverKey = coverKey;
       els.playerCoverWrap.innerHTML = bookCoverMarkup(s.book);
+    }
+    if (state.view === 'player') {
+      applyAmbientColor(s.book);
     }
 
     els.playerBookTitle.textContent = s.book.title;
@@ -240,7 +313,9 @@ export function createPlayerView({
     const s = player.getState();
     els.playPauseBtn.innerHTML = s.isPlaying ? ICONS.pause : ICONS.play;
     els.playPauseBtn.classList.toggle('is-playing', s.isPlaying);
-    els.playPauseBtn.setAttribute('aria-label', s.isPlaying ? 'Pause' : 'Play');
+    els.playPauseBtn.classList.toggle('is-loading', Boolean(s.isLoading));
+    els.playPauseBtn.setAttribute('aria-busy', String(Boolean(s.isLoading)));
+    els.playPauseBtn.setAttribute('aria-label', s.isLoading ? 'Loading chapter' : s.isPlaying ? 'Pause' : 'Play');
     els.playPauseBtn.title = s.isPlaying ? 'Pause (Space)' : 'Play (Space)';
 
     const isMuted = s.muted || s.volume === 0;
@@ -348,6 +423,7 @@ export function createPlayerView({
       const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       list.scrollTo({ top: list.scrollTop + offset, behavior: reduceMotion ? 'auto' : 'smooth' });
     }
+    updateJumpToCurrentVisibility();
   }
 
   function renderTimeAndProgress(s) {
@@ -423,6 +499,19 @@ export function createPlayerView({
         els.chapterEndCountdown.classList.add('hidden');
       }
     }
+
+    updateSpeedImpactLabel(rate, rawRemaining);
+  }
+
+  function updateSpeedImpactLabel(rate, rawRemaining = Math.max(0, (player.duration || 0) - (player.currentTime || 0))) {
+    if (!els.speedImpactLabel) return;
+    if (Math.abs(rate - 1.0) < 0.005 || rawRemaining <= 1) {
+      els.speedImpactLabel.classList.add('hidden');
+      return;
+    }
+    const adj = calcSpeedAdjustedTime(rawRemaining, rate);
+    els.speedImpactLabel.textContent = `${formatDurationHuman(rawRemaining)} → ${formatDurationHuman(adj)} left`;
+    els.speedImpactLabel.classList.remove('hidden');
   }
 
   function renderLoopControls() {
@@ -460,12 +549,15 @@ export function createPlayerView({
 
   function renderSpeedControls(rate) {
     const formatted = formatSpeed(rate);
+    const sliderPos = speedToSliderPos(rate);
     els.speedReadoutBtn.textContent = formatted;
-    els.speedSlider.value = String(rate);
-    setRangeProgress(els.speedSlider, rate, MIN_SPEED, MAX_SPEED);
+    els.speedSlider.value = String(sliderPos);
+    els.speedSlider.setAttribute('aria-valuetext', formatted);
+    setRangeProgress(els.speedSlider, sliderPos, 0, 100);
     els.pinSpeedBtn.textContent = `+ Pin ${formatted}`;
     els.miniSpeedBadge.textContent = formatted;
     els.speedCompactReadout.textContent = formatted;
+    updateSpeedImpactLabel(clampSpeed(rate));
 
     for (const btn of els.speedPresetsRow.querySelectorAll('[data-speed-preset]')) {
       const preset = Number(btn.dataset.speedPreset);
@@ -561,6 +653,12 @@ export function createPlayerView({
     els.chaptersList.innerHTML = '';
 
     const activeEmbedded = player.getCurrentEmbeddedChapter();
+    const activeSection = player.getCurrentTrack()?.section || '';
+    const sectionCounts = new Map();
+    for (const t of tracks) {
+      if (t.section) sectionCounts.set(t.section, (sectionCounts.get(t.section) || 0) + 1);
+    }
+    const useCollapsibleSections = !query && sectionCounts.size > 1;
     let lastSection = null;
     let renderedCount = 0;
 
@@ -574,12 +672,31 @@ export function createPlayerView({
       if (query && !trackMatches && matchingChapters.length === 0) return;
       renderedCount++;
 
-      if (track.section && track.section !== lastSection) {
-        lastSection = track.section;
-        const heading = document.createElement('div');
-        heading.className = 'section-heading';
-        heading.textContent = track.section;
-        els.chaptersList.appendChild(heading);
+      const trackSection = track.section || '';
+      const isSectionCollapsed = useCollapsibleSections && trackSection && collapsedSections.has(sectionKey(trackSection));
+
+      if (trackSection && trackSection !== lastSection) {
+        lastSection = trackSection;
+        const count = sectionCounts.get(trackSection) || 0;
+        const hasActiveInside = activeSection === trackSection;
+        if (useCollapsibleSections) {
+          const headingBtn = document.createElement('button');
+          headingBtn.type = 'button';
+          headingBtn.className = `section-heading section-heading-btn${isSectionCollapsed ? ' is-collapsed' : ''}${hasActiveInside ? ' has-active' : ''}`;
+          headingBtn.dataset.toggleSection = trackSection;
+          headingBtn.setAttribute('aria-expanded', String(!isSectionCollapsed));
+          headingBtn.innerHTML = `<span class="section-heading-left"><span class="section-chevron" aria-hidden="true">▾</span><span>${escapeHtml(trackSection)}</span></span><span class="section-count mono">${count}</span>`;
+          els.chaptersList.appendChild(headingBtn);
+        } else {
+          const heading = document.createElement('div');
+          heading.className = 'section-heading';
+          heading.textContent = trackSection;
+          els.chaptersList.appendChild(heading);
+        }
+      }
+
+      if (isSectionCollapsed && !state.managingChapters) {
+        return;
       }
 
       const isActive = idx === player.currentTrackIndex;
@@ -617,6 +734,7 @@ export function createPlayerView({
         const controls = document.createElement('div');
         controls.className = 'chapter-manage-actions';
         controls.innerHTML = `
+          <button class="icon-btn btn-xs${isCompleted ? ' is-completed-toggle' : ''}" type="button" data-track-action="toggle-complete" data-track-idx="${idx}" title="${isCompleted ? 'Mark unplayed' : 'Mark completed'}" aria-label="${isCompleted ? 'Mark chapter unplayed' : 'Mark chapter completed'}" aria-pressed="${String(isCompleted)}">${ICONS.check}</button>
           <button class="icon-btn btn-xs" type="button" data-track-action="up" data-track-idx="${idx}" title="Move Up" aria-label="Move chapter up" ${idx === 0 ? 'disabled' : ''}>↑</button>
           <button class="icon-btn btn-xs" type="button" data-track-action="down" data-track-idx="${idx}" title="Move Down" aria-label="Move chapter down" ${idx === tracks.length - 1 ? 'disabled' : ''}>↓</button>
           <button class="icon-btn btn-xs" type="button" data-track-action="rename" data-track-idx="${idx}" title="Rename Chapter" aria-label="Rename chapter">${ICONS.edit}</button>
@@ -661,6 +779,7 @@ export function createPlayerView({
 
     els.chaptersList.scrollTop = previousScrollTop;
     scrollActiveChapterIntoView();
+    updateJumpToCurrentVisibility();
   }
 
   function renderBookmarksPanel() {
@@ -797,5 +916,8 @@ export function createPlayerView({
     renderBookmarksPanel,
     updateMiniPlayer,
     scrollActiveChapterIntoView,
+    updateJumpToCurrentVisibility,
+    applyAmbientColor,
+    clearAmbientColor,
   };
 }

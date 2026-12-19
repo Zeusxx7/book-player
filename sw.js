@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lectio-v16';
+const CACHE_NAME = 'lectio-v17';
 
 const PRECACHE_ASSETS = [
   './',

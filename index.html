@@ -190,18 +190,21 @@
                 </div>
 
                 <div class="utility-controls">
-                  <label class="sleep-control" title="Sleep Timer">
-                    <svg class="ui-icon ui-icon-sm utility-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
-                    <select id="sleepTimerSelect" aria-label="Sleep Timer">
-                      <option value="off">Sleep Off</option>
-                      <option value="5">5 min</option>
-                      <option value="15">15 min</option>
-                      <option value="30">30 min</option>
-                      <option value="45">45 min</option>
-                      <option value="60">60 min</option>
-                      <option value="end-of-chapter">End of Chapter</option>
-                    </select>
-                  </label>
+                  <div class="sleep-popover-wrap">
+                    <button id="sleepTimerBtn" class="sleep-control sleep-trigger-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="sleepTimerPopover" title="Sleep Timer">
+                      <svg class="ui-icon ui-icon-sm utility-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
+                      <span id="sleepTimerLabel">Sleep</span>
+                    </button>
+                    <div id="sleepTimerPopover" class="sleep-popover hidden" role="menu" aria-label="Sleep Timer options">
+                      <button class="sleep-chip active" type="button" role="menuitemradio" aria-checked="true" data-sleep-option="off">Off</button>
+                      <button class="sleep-chip" type="button" role="menuitemradio" aria-checked="false" data-sleep-option="5">5m</button>
+                      <button class="sleep-chip" type="button" role="menuitemradio" aria-checked="false" data-sleep-option="15">15m</button>
+                      <button class="sleep-chip" type="button" role="menuitemradio" aria-checked="false" data-sleep-option="30">30m</button>
+                      <button class="sleep-chip" type="button" role="menuitemradio" aria-checked="false" data-sleep-option="45">45m</button>
+                      <button class="sleep-chip" type="button" role="menuitemradio" aria-checked="false" data-sleep-option="60">60m</button>
+                      <button class="sleep-chip" type="button" role="menuitemradio" aria-checked="false" data-sleep-option="end-of-chapter">Ch End</button>
+                    </div>
+                  </div>
                   <button id="sleepCountdownPill" class="sleep-pill hidden" type="button" title="Add 5 minutes" aria-label="Sleep timer remaining. Add 5 minutes"></button>
 
                   <div class="volume-control">
@@ -258,17 +261,24 @@
                 <div class="speed-slider-block">
                   <div class="speed-slider-row">
                     <span class="mono speed-bound">0.25×</span>
-                    <input
-                      id="speedSlider"
-                      class="speed-slider"
-                      type="range"
-                      min="0.25"
-                      max="4.00"
-                      step="0.01"
-                      value="1.00"
-                      aria-label="Fractional playback speed slider"
-                    />
+                    <div class="speed-slider-track-wrap">
+                      <span class="speed-slider-notch" style="left: 25%" aria-hidden="true" title="1.00×"></span>
+                      <input
+                        id="speedSlider"
+                        class="speed-slider"
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="0.2"
+                        value="25"
+                        aria-label="Fractional playback speed slider"
+                      />
+                    </div>
                     <span class="mono speed-bound">4.00×</span>
+                  </div>
+                  <div class="speed-slider-meta">
+                    <span class="speed-scale-hint">Fine control: 0.75×–2.25×</span>
+                    <span id="speedImpactLabel" class="speed-impact-label mono hidden"></span>
                   </div>
                 </div>
 
@@ -335,7 +345,12 @@
                     <button id="appendFilesBtn" class="btn btn-secondary btn-xs hidden" type="button">+ Files</button>
                   </div>
                 </div>
-                <div id="chaptersList" class="chapters-list"></div>
+                <div class="chapters-list-wrap">
+                  <div id="chaptersList" class="chapters-list"></div>
+                  <button id="jumpToCurrentBtn" class="jump-current-btn hidden" type="button" aria-label="Scroll to active chapter">
+                    ↓ Current
+                  </button>
+                </div>
               </div>
 
               <!-- Bookmarks Panel -->

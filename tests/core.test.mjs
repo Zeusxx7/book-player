@@ -16,7 +16,9 @@ import {
   isSupportedAudioFile,
   normalizeAudioMime,
   scoreCoverImage,
+  sliderPosToSpeed,
   sortTextbookTracks,
+  speedToSliderPos,
   stepSpeed,
 } from '../src/formats.js';
 
@@ -678,5 +680,22 @@ test('parseImportedBookmarksJSON preserves embedded .m4b chapter suffixes and ma
   assert.equal(imported[0].trackId, 't-new-1');
   assert.equal(imported[0].trackOrder, 1);
   assert.equal(imported[0].trackTitle, 'Part 1 — 1.2 Limits');
+});
+
+test('piecewise speed slider maps 0.75x-2.25x smoothly with 1.00x at 25%', () => {
+  assert.equal(speedToSliderPos(0.25), 0);
+  assert.equal(speedToSliderPos(0.75), 15);
+  assert.equal(speedToSliderPos(1.0), 25);
+  assert.equal(speedToSliderPos(1.5), 45);
+  assert.equal(speedToSliderPos(2.25), 75);
+  assert.equal(speedToSliderPos(4.0), 100);
+
+  assert.equal(sliderPosToSpeed(0), 0.25);
+  assert.equal(sliderPosToSpeed(15), 0.75);
+  assert.equal(sliderPosToSpeed(25), 1.0);
+  assert.equal(sliderPosToSpeed(25.2), 1.0); // gentle snap around 1.00×
+  assert.equal(sliderPosToSpeed(45), 1.5);
+  assert.equal(sliderPosToSpeed(75), 2.25);
+  assert.equal(sliderPosToSpeed(100), 4.0);
 });
 

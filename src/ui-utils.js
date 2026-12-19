@@ -54,14 +54,84 @@ export function bookInitials(title = '') {
   return (words[0][0] + words[1][0]).toUpperCase();
 }
 
-export function bookCoverGradient(title = '') {
+export function bookCoverPalette(title = '') {
   let hash = 0;
   const s = String(title || 'Lectio');
   for (let i = 0; i < s.length; i++) {
     hash = ((hash << 5) - hash + s.charCodeAt(i)) | 0;
   }
-  const [top, bottom] = COVER_PALETTES[Math.abs(hash) % COVER_PALETTES.length];
+  return COVER_PALETTES[Math.abs(hash) % COVER_PALETTES.length];
+}
+
+export function bookCoverGradient(title = '') {
+  const [top, bottom] = bookCoverPalette(title);
   return `linear-gradient(155deg, ${top}, ${bottom})`;
+}
+
+const ambientColorCache = new Map();
+
+/**
+ * Sample a muted dominant color from a book's cover image (or its monogram
+ * palette) for the subtle Now Playing ambient glow.
+ */
+export async function extractBookAmbientColor(book) {
+  if (!book) return '';
+  const fallback = bookCoverPalette(book.title)[0];
+  if (!book.coverDataUrl || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return fallback;
+  }
+
+  const cacheKey = `${book.id}:${book.coverDataUrl.length}:${book.coverDataUrl.slice(-16)}`;
+  if (ambientColorCache.has(cacheKey)) {
+    return ambientColorCache.get(cacheKey);
+  }
+
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = book.coverDataUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = 12;
+    canvas.height = 12;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, 12, 12);
+    const { data } = ctx.getImageData(0, 0, 12, 12);
+
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let weightSum = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+      if (a < 128) continue;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      const lum = (r + g + b) / (3 * 255);
+      // Favor saturated mid-tones over pure black/white backgrounds
+      const midWeight = 1 - Math.abs(lum - 0.5) * 1.4;
+      const w = Math.max(0.05, sat * 2.5 + Math.max(0, midWeight));
+      rSum += r * w;
+      gSum += g * w;
+      bSum += b * w;
+      weightSum += w;
+    }
+
+    const result = weightSum > 0
+      ? `rgb(${Math.round(rSum / weightSum)}, ${Math.round(gSum / weightSum)}, ${Math.round(bSum / weightSum)})`
+      : fallback;
+    ambientColorCache.set(cacheKey, result);
+    return result;
+  } catch {
+    return fallback;
+  }
 }
 
 export function bookCoverMarkup(book) {
@@ -109,6 +179,12 @@ export function showToast(container, message, options = {}) {
   actions.appendChild(closeBtn);
   toast.appendChild(actions);
 
+  const timerBar = document.createElement('span');
+  timerBar.className = 'toast-timer-bar';
+  timerBar.setAttribute('aria-hidden', 'true');
+  timerBar.style.animationDuration = `${duration}ms`;
+  toast.appendChild(timerBar);
+
   let remainingMs = duration;
   let startedAt = Date.now();
   let timer = setTimeout(() => toast.remove(), remainingMs);
@@ -116,12 +192,15 @@ export function showToast(container, message, options = {}) {
   const pauseTimer = () => {
     clearTimeout(timer);
     remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt));
+    toast.classList.add('is-paused');
   };
 
   const resumeTimer = () => {
     clearTimeout(timer);
     startedAt = Date.now();
-    timer = setTimeout(() => toast.remove(), Math.max(1800, remainingMs));
+    toast.classList.remove('is-paused');
+    const nextMs = Math.max(1800, remainingMs);
+    timer = setTimeout(() => toast.remove(), nextMs);
   };
 
   toast.addEventListener('pointerenter', pauseTimer);
